@@ -6,7 +6,6 @@ Everything here works on paths *relative to the storage root*, written with "/" 
 runs them with asyncio.to_thread."""
 from __future__ import annotations
 
-import base64
 import errno
 import hashlib
 import json
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 from . import config, db
+from .vault import decrypt, encrypt  # noqa: F401  (also used by tests as storage.encrypt)
 
 log = logging.getLogger("storage")
 
@@ -41,26 +41,6 @@ class StorageError(Exception):
 # ---------- saved configuration ----------
 _KEY = "storage"
 SMB_FIELDS = ("server", "share", "folder", "username", "domain", "port")
-
-
-def _fernet():
-    from cryptography.fernet import Fernet
-
-    key = hashlib.sha256(("storage:" + config.secret_key()).encode()).digest()
-    return Fernet(base64.urlsafe_b64encode(key))
-
-
-def encrypt(secret: str) -> str:
-    return _fernet().encrypt(secret.encode()).decode()
-
-
-def decrypt(token: str) -> str | None:
-    from cryptography.fernet import InvalidToken
-
-    try:
-        return _fernet().decrypt(token.encode()).decode()
-    except (InvalidToken, ValueError):
-        return None  # SECRET_KEY changed since it was saved
 
 
 def load_config() -> dict:
@@ -87,7 +67,14 @@ def public_config(cfg: dict | None = None) -> dict:
     for k in SMB_FIELDS:
         out[k] = cfg.get(k, "" if k != "port" else 445)
     out["has_password"] = bool(cfg.get("password_enc"))
+    out["setup_needed"] = setup_needed()
     return out
+
+
+def setup_needed() -> bool:
+    """True on a fresh install: no location saved in Settings and no NAS folder mounted via NAS_MOVIES_PATH.
+    Downloads then go to ./media on the Docker host, which is rarely what anyone wants."""
+    return not db.q("SELECT 1 FROM settings WHERE key=?", (_KEY,)) and not os.environ.get("NAS_MOVIES_PATH")
 
 
 def normalise_smb(body: dict, previous: dict) -> dict:

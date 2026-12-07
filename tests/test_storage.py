@@ -9,7 +9,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, storage
+from app import config, db, storage
 from app.main import app
 from tests.conftest import wait_for
 
@@ -203,3 +203,14 @@ async def test_wrong_password_fails_the_download_with_a_clear_message(dl, web_se
     row = await wait_for(dl.enqueue_url(f"{web_server.base}/files/Vikram.2022.Tamil.mkv")["id"], "done", "failed")
     assert row["status"] == "failed" and "Wrong username or password" in row["error"]
     assert list(config.INCOMING_DIR.iterdir())  # the download itself is kept, so Retry doesn't start over
+
+
+def test_fresh_install_asks_for_a_location(client, monkeypatch):
+    monkeypatch.delenv("NAS_MOVIES_PATH", raising=False)
+    assert client.get("/api/status").json()["media_setup_needed"] is True
+    assert client.get("/api/storage").json()["setup_needed"] is True
+    client.put("/api/storage", headers=H, json={"type": "local"})  # choosing the host folder on purpose is fine
+    assert client.get("/api/status").json()["media_setup_needed"] is False
+    db.x("DELETE FROM settings WHERE key='storage'")  # back to nothing saved ...
+    monkeypatch.setenv("NAS_MOVIES_PATH", "/mnt/nas/movies")  # mounted via .env: also fine
+    assert client.get("/api/status").json()["media_setup_needed"] is False

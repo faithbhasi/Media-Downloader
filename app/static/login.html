@@ -17,23 +17,45 @@
         <div class="brand-sub">Telegram &amp; web movies, sorted onto your NAS</div>
       </div>
     </div>
+    <div id="setupIntro" hidden>
+      <h2 class="login-title">Create your login</h2>
+      <p class="muted">This is a new install. Choose the username and password for this dashboard. You can change them later in Settings.</p>
+    </div>
     <form id="f" autocomplete="on">
-      <label>Username<input name="username" autocomplete="username" required autofocus></label>
+      <label>Username<input name="username" autocomplete="username" required autofocus spellcheck="false"></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <label id="confirmRow" hidden>Confirm password<input name="confirm" type="password" autocomplete="new-password"></label>
       <p class="form-error" id="err" role="alert"></p>
-      <button class="btn primary wide" type="submit">Sign in</button>
+      <button class="btn primary wide" type="submit" id="go">Sign in</button>
     </form>
   </main>
 <script>
-document.getElementById('f').addEventListener('submit', async (e) => {
+let setup = false;
+const f = document.getElementById('f'), err = document.getElementById('err');
+fetch('/api/auth-state').then((r) => r.json()).then((st) => {
+  setup = !!st.setup;
+  if (!setup) return;
+  document.title = 'Create your login · Media Downloader';
+  document.getElementById('setupIntro').hidden = false;
+  document.getElementById('confirmRow').hidden = false;
+  f.elements.password.autocomplete = 'new-password';
+  f.elements.password.minLength = 8;
+  f.elements.confirm.required = true;
+  document.getElementById('go').textContent = 'Create login';
+}).catch(() => {});
+
+f.addEventListener('input', () => { err.textContent = ''; });
+f.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const fd = new FormData(e.target), err = document.getElementById('err');
+  const fd = new FormData(f);
   err.textContent = '';
-  const btn = e.target.querySelector('button'); btn.disabled = true;
+  if (setup && fd.get('password') !== fd.get('confirm')) { err.textContent = "The two passwords don't match"; return; }
+  const btn = document.getElementById('go'); btn.disabled = true;
   try {
-    const r = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    const r = await fetch(setup ? '/api/setup' : '/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({username: fd.get('username'), password: fd.get('password')})});
     if (r.ok) { location.href = '/'; return; }
+    if (r.status === 409) { location.reload(); return; }  // setup state changed under us
     err.textContent = (await r.json()).error || 'Sign in failed';
   } catch { err.textContent = 'Could not reach the server'; }
   btn.disabled = false;

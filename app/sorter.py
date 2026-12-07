@@ -183,7 +183,9 @@ def lang_from_audio(path: Path) -> tuple[str | None, str]:
 
 
 def tmdb_lookup(title: str, year: int | None) -> dict | None:
-    key = config.TMDB_API_KEY
+    from . import vault
+
+    key = vault.tmdb_key()
     if not key:
         return None
     params = {"query": title, "include_adult": "false"}

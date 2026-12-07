@@ -214,6 +214,40 @@
 
         <div class="actions"><span class="muted" id="saveMsg"></span><button class="btn primary">Save settings</button></div>
       </form>
+
+      <form class="card" id="tmdbForm" autocomplete="off">
+        <h3>Movie database (optional)</h3>
+        <p class="muted">A free <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">TMDB</a> key gives cleaner titles and years, and a third way to work out a film's language. Paste the "API Key" or the "API Read Access Token".</p>
+        <div class="keyline" id="tmdbState"></div>
+        <label>TMDB key
+          <input name="key" type="password" autocomplete="off" spellcheck="false" class="mono">
+        </label>
+        <div class="actions">
+          <button type="button" class="btn ghost danger" id="tmdbRemove" hidden>Remove key</button>
+          <button type="submit" class="btn primary">Save key</button>
+        </div>
+      </form>
+
+      <form class="card" id="accountForm" autocomplete="off">
+        <h3>Dashboard login</h3>
+        <p class="muted" id="accountNote">Changing these signs out every other browser.</p>
+        <div class="grid2">
+          <label>Username
+            <input name="username" autocomplete="username" spellcheck="false">
+          </label>
+          <label>Current password
+            <input name="current_password" type="password" autocomplete="current-password" required>
+          </label>
+          <label>New password
+            <input name="new_password" type="password" autocomplete="new-password" minlength="8">
+            <small>Leave blank to keep it. At least 8 characters.</small>
+          </label>
+          <label>Confirm new password
+            <input name="confirm" type="password" autocomplete="new-password">
+          </label>
+        </div>
+        <div class="actions"><span class="muted" id="accountMsg" role="status"></span><button type="submit" class="btn primary">Update login</button></div>
+      </form>
     </section>
   </main>
 </div>

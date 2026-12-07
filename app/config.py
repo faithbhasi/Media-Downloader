@@ -25,10 +25,10 @@ MEDIA_ROOT = Path(_env("MEDIA_ROOT", "/media/movies"))
 # (e.g. /media/movies/.incoming) to avoid copying a finished movie across disks.
 INCOMING_DIR = Path(_env("INCOMING_DIR", str(DATA_DIR / "incoming")))
 
-# Dashboard login
+# Dashboard login (older installs). New installs create the login in the dashboard instead.
 ADMIN_USER = _env("ADMIN_USER", "admin")
 PLACEHOLDER_PASSWORD = "change-me-to-something-long"  # the value shipped in .env.example
-ADMIN_PASSWORD = _env("ADMIN_PASSWORD")  # required
+ADMIN_PASSWORD = _env("ADMIN_PASSWORD")  # optional: the login is normally created in the dashboard
 SECRET_KEY = _env("SECRET_KEY")
 COOKIE_SECURE = _env("COOKIE_SECURE", "false").lower() in ("1", "true", "yes")
 
@@ -58,15 +58,6 @@ DEFAULTS = {
     "fallback_language": _env("FALLBACK_LANGUAGE", "Unsorted"),
     "other_folder": _env("OTHER_FOLDER", "_Other files"),
 }
-
-
-def password_problem() -> str | None:
-    """Why logging in is currently impossible, or None when the password is usable."""
-    if not ADMIN_PASSWORD:
-        return "ADMIN_PASSWORD is not set in .env"
-    if ADMIN_PASSWORD == PLACEHOLDER_PASSWORD:
-        return "ADMIN_PASSWORD is still the example value from .env.example - choose your own"
-    return None
 
 
 def ensure_dirs() -> None:
