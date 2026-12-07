@@ -52,15 +52,16 @@ def test_non_ascii_password_can_be_the_real_password(anon, monkeypatch):
     assert anon.post("/api/login", json={"username": "admin", "password": "pässwörd-密码"}).status_code == 200
 
 
-def test_example_password_is_refused(anon, monkeypatch):
+def test_example_password_is_never_a_login(anon, monkeypatch):
+    # the value shipped in .env.example counts as "no login yet": the dashboard asks to create one
     monkeypatch.setattr(config, "ADMIN_PASSWORD", config.PLACEHOLDER_PASSWORD)
     r = anon.post("/api/login", json={"username": "admin", "password": config.PLACEHOLDER_PASSWORD})
-    assert r.status_code == 503 and "example value" in r.json()["error"]
+    assert r.status_code == 409 and anon.get("/api/auth-state").json() == {"setup": True}
 
 
-def test_unset_password_is_refused(anon, monkeypatch):
+def test_unset_password_means_setup(anon, monkeypatch):
     monkeypatch.setattr(config, "ADMIN_PASSWORD", None)
-    assert anon.post("/api/login", json={"username": "admin", "password": ""}).status_code == 503
+    assert anon.post("/api/login", json={"username": "admin", "password": ""}).status_code == 409
 
 
 def test_state_changing_calls_need_the_csrf_header(client):

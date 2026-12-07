@@ -41,13 +41,14 @@ async function loadStatus() {
   const pTg = $('#pillTg'), pNas = $('#pillNas');
   pTg.className = 'pill ' + (tg.authorized ? 'ok' : (tg.configured && !tg.connected ? '' : 'bad'));
   pTg.textContent = tg.authorized ? `Telegram · ${tg.me?.name || ''}`
-    : !tg.configured ? 'Telegram · no API key'
+    : !tg.configured ? 'Telegram · set up'
     : !tg.connected ? 'Telegram · connecting…' : 'Telegram · sign in';
   pTg.title = tg.error || 'Telegram connection';
   const s = state.status;
-  pNas.className = 'pill ' + (s.media_writable ? 'ok' : 'bad');
-  pNas.textContent = s.media_writable ? 'NAS ready' : (s.media_kind === 'smb' ? 'NAS unreachable' : 'NAS not writable');
-  pNas.title = s.media_writable
+  pNas.className = 'pill ' + (s.media_setup_needed ? '' : s.media_writable ? 'ok' : 'bad');
+  pNas.textContent = s.media_setup_needed ? 'NAS · set up' : s.media_writable ? 'NAS ready' : (s.media_kind === 'smb' ? 'NAS unreachable' : 'NAS not writable');
+  pNas.title = s.media_setup_needed ? 'Choose your NAS share in Settings. Until then movies are saved on the Docker VM'
+    : s.media_writable
     ? s.media_root + (s.media_free != null ? ` · ${fmtSize(s.media_free)} free` : '')
     : (s.media_error || s.media_root) + ' (click to fix in Settings)';
   return state.status;
@@ -378,7 +379,7 @@ async function loadLibrary() {
 const ORDER_INFO = {
   filename: ['Filename & caption', 'Looks for words like “Malayalam”, “Tamil”, “Hindi”, “Eng” in the file name or post text.'],
   audio: ['Audio track', 'Reads the language tag inside the video file with ffprobe after downloading.'],
-  tmdb: ['TMDB original language', 'Looks the title up on The Movie Database (needs TMDB_API_KEY).'],
+  tmdb: ['TMDB original language', 'Looks the title up on The Movie Database (add a TMDB key further down this page).'],
 };
 let orderState = [];
 
@@ -389,7 +390,7 @@ function renderSettings() {
   $('#mediaRoot').textContent = st.media_root;
   const all = ['filename', 'audio', 'tmdb'];
   orderState = [...s.language_order, ...all.filter((x) => !s.language_order.includes(x))].map((k) => ({k, on: s.language_order.includes(k)}));
-  renderOrder(); renderAuto(); renderAccount(); updatePreview(); loadStorage();
+  renderOrder(); renderAuto(); renderAccount(); updatePreview(); loadStorage(); loadTmdb(); loadAccount();
 }
 
 // ---------- NAS storage ----------
@@ -404,9 +405,11 @@ async function loadStorage() {
   f.elements.password.placeholder = storageCfg.has_password ? '•••••••• saved' : '';
   $('#pwHint').textContent = storageCfg.has_password ? 'Saved. Leave blank to keep it.' : 'Stored encrypted on this server and never shown again.';
   $('#localRoot').textContent = storageCfg.local_root;
-  setStType(storageCfg.type || 'local');
+  setStType(storageCfg.setup_needed ? 'smb' : (storageCfg.type || 'local'));
   const s = state.status;  // show how the saved location is doing right now
-  if (s && s.media_kind === storageCfg.type) {
+  if (storageCfg.setup_needed) {
+    stShow('', 'Not set up yet. Until you save a location, movies are saved to a folder on the Docker VM.');
+  } else if (s && s.media_kind === storageCfg.type) {
     s.media_writable ? stShow('ok', `In use: ${s.media_root}${s.media_free != null ? ` · ${fmtSize(s.media_free)} free` : ''}`)
                      : stShow('bad', s.media_error || 'Not reachable');
   } else stShow('', '');
@@ -467,7 +470,7 @@ $('#pillNas').addEventListener('click', () => showView('settings'));
 function renderOrder() {
   $('#langOrder').innerHTML = orderState.map((o, i) => `<li>
       <span class="num">${i + 1}</span>
-      <input type="checkbox" data-i="${i}" ${o.on ? 'checked' : ''} aria-label="Use ${ORDER_INFO[o.k][0]}" ${o.k === 'tmdb' && !state.status.tmdb ? 'title="Set TMDB_API_KEY to enable"' : ''}>
+      <input type="checkbox" data-i="${i}" ${o.on ? 'checked' : ''} aria-label="Use ${ORDER_INFO[o.k][0]}" ${o.k === 'tmdb' && !state.status.tmdb ? 'title="Add a TMDB key below to use this"' : ''}>
       <div class="txt">${ORDER_INFO[o.k][0]}${o.k === 'tmdb' && !state.status.tmdb ? ' <span class="tag">no key</span>' : ''}<small>${ORDER_INFO[o.k][1]}</small></div>
       <button type="button" class="icon-btn" data-up="${i}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
       <button type="button" class="icon-btn" data-down="${i}" aria-label="Move down" ${i === orderState.length - 1 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
@@ -495,19 +498,124 @@ $('#autoList').addEventListener('click', async (e) => {
   state.chats.forEach((c) => c.auto = ids.includes(c.id)); renderAuto(); renderChats();
 });
 
+let editingTgKeys = false;
+
 function renderAccount() {
   const tg = state.status.telegram, box = $('#tgAccount');
-  if (!tg.configured) { box.innerHTML = '<p class="muted">Set <code>TG_API_ID</code> and <code>TG_API_HASH</code> in your <code>.env</code> (from my.telegram.org) and restart the container.</p>'; return; }
-  box.innerHTML = tg.authorized
-    ? `<div class="acct">${avatar(tg.me.name, tg.me.id)}<div style="flex:1"><b>${esc(tg.me.name)}</b><div class="muted">${tg.me.username ? '@' + esc(tg.me.username) + ' · ' : ''}+${esc(tg.me.phone || '')}</div></div>
-       <button type="button" class="btn ghost small danger" id="tgLogout">Disconnect</button></div>`
-    : `<div class="acct"><span class="muted" style="flex:1">Not connected.</span><button type="button" class="btn primary small" id="tgConnect">Connect Telegram</button></div>`;
+  const keyLine = tg.configured
+    ? `<div class="keyline">API ID <span class="mono">${esc(tg.api_id)}</span> · ${tg.api_source === 'env' ? 'from .env' : 'saved here'}
+         <button type="button" class="linkish" id="tgEditKeys">Change API keys</button></div>`
+    : '';
+  if (!tg.configured || editingTgKeys) {
+    box.innerHTML = `
+      ${tg.configured ? '' : '<p class="muted"><b>Step 1 of 2.</b> Telegram needs an API ID and hash of your own. They are free:</p>'}
+      <ol class="steps">
+        <li>Sign in at <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer">my.telegram.org</a> with your phone number.</li>
+        <li>Open <b>API development tools</b> and create an app. Any name and short name will do.</li>
+        <li>Copy <b>App api_id</b> and <b>App api_hash</b> into the boxes below.</li>
+      </ol>
+      <form id="tgKeysForm" class="grid2" autocomplete="off">
+        <label>API ID<input name="api_id" inputmode="numeric" spellcheck="false" value="${esc(tg.api_id || '')}" placeholder="12345678"></label>
+        <label>API hash<input name="api_hash" type="password" class="mono" spellcheck="false" autocomplete="off"
+          placeholder="${tg.configured ? '•••••••• saved' : '32 letters and numbers'}">
+          ${tg.configured ? '<small>Leave blank to keep the saved one.</small>' : ''}</label>
+      </form>
+      ${tg.error ? `<p class="form-error">${esc(tg.error)}</p>` : ''}
+      <div class="actions">
+        ${tg.api_source === 'dashboard' ? '<button type="button" class="btn ghost danger" id="tgKeysRemove">Remove keys</button>' : ''}
+        ${editingTgKeys ? '<button type="button" class="btn ghost" id="tgKeysCancel">Cancel</button>' : ''}
+        <button type="button" class="btn primary" id="tgKeysSave">${tg.configured ? 'Save keys' : 'Save and continue'}</button>
+      </div>`;
+  } else if (tg.authorized) {
+    box.innerHTML = `<div class="acct">${avatar(tg.me.name, tg.me.id)}<div style="flex:1"><b>${esc(tg.me.name)}</b><div class="muted">${tg.me.username ? '@' + esc(tg.me.username) + ' · ' : ''}+${esc(tg.me.phone || '')}</div></div>
+       <button type="button" class="btn ghost small danger" id="tgLogout">Disconnect</button></div>${keyLine}`;
+  } else if (!tg.connected) {
+    box.innerHTML = `<div class="acct"><span class="${tg.error ? 'form-error' : 'muted'}" style="flex:1">${tg.error ? esc(tg.error) : '<span class="spinner"></span> Connecting to Telegram…'}</span></div>${keyLine}`;
+  } else {
+    box.innerHTML = `<div class="acct"><span class="muted" style="flex:1"><b>Step 2 of 2.</b> Sign in with your phone number. Telegram sends you a code.</span>
+       <button type="button" class="btn primary small" id="tgConnect">Connect Telegram</button></div>${keyLine}`;
+  }
   $('#tgLogout')?.addEventListener('click', async () => {
     if (!confirm('Disconnect this Telegram account from the dashboard?')) return;
     await api('/api/tg/logout', {method: 'POST'}); await loadStatus(); renderAccount(); loadChats();
   });
   $('#tgConnect')?.addEventListener('click', openConnect);
+  $('#tgEditKeys')?.addEventListener('click', () => { editingTgKeys = true; renderAccount(); $('#tgKeysForm input[name=api_id]').focus(); });
+  $('#tgKeysCancel')?.addEventListener('click', () => { editingTgKeys = false; renderAccount(); });
+  $('#tgKeysForm')?.addEventListener('submit', (e) => { e.preventDefault(); $('#tgKeysSave').click(); });
+  $('#tgKeysSave')?.addEventListener('click', saveTgKeys);
+  $('#tgKeysRemove')?.addEventListener('click', async () => {
+    if (!confirm('Remove the Telegram API keys? Telegram stops working until you add them again.')) return;
+    try { await api('/api/tg/api', {method: 'DELETE'}); editingTgKeys = false; await loadStatus(); renderAccount(); loadChats(); }
+    catch (err) { toast(err.message, true); }
+  });
 }
+
+async function saveTgKeys() {
+  const f = $('#tgKeysForm').elements, btn = $('#tgKeysSave');
+  btn.disabled = true;
+  try {
+    await api('/api/tg/api', {method: 'PUT', body: {api_id: f.api_id.value, api_hash: f.api_hash.value}});
+    editingTgKeys = false;
+    await loadStatus(); renderAccount();
+    // wait for the reconnect, then go straight on to the phone-number step
+    for (let i = 0; i < 40 && !state.status.telegram.connected && !state.status.telegram.error; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      await loadStatus(); renderAccount();
+    }
+    const t = state.status.telegram;
+    if (t.authorized) { toast('Telegram connected'); loadChats(true); }
+    else if (t.connected) openConnect();
+    else toast(t.error || 'Still connecting to Telegram…', !!t.error);
+  } catch (err) { toast(err.message, true); }
+  if (btn.isConnected) btn.disabled = false;
+}
+
+// ---------- TMDB ----------
+async function loadTmdb() {
+  try {
+    const t = await api('/api/tmdb');
+    $('#tmdbState').innerHTML = t.set ? `✓ A key is ${t.source === 'env' ? 'set in .env' : 'saved'}. Paste a new one to replace it.` : 'No key yet.';
+    $('#tmdbRemove').hidden = t.source !== 'dashboard';
+    $('#tmdbForm').elements.key.value = '';
+  } catch (e) { $('#tmdbState').textContent = e.message; }
+}
+$('#tmdbForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = e.submitter; if (btn) btn.disabled = true;
+  try { await api('/api/tmdb', {method: 'PUT', body: {key: e.target.elements.key.value}}); toast('TMDB key saved'); await loadStatus(); loadTmdb(); renderOrder(); }
+  catch (err) { toast(err.message, true); }
+  if (btn) btn.disabled = false;
+});
+$('#tmdbRemove').addEventListener('click', async () => {
+  try { await api('/api/tmdb', {method: 'DELETE'}); toast('TMDB key removed'); await loadStatus(); loadTmdb(); renderOrder(); }
+  catch (err) { toast(err.message, true); }
+});
+
+// ---------- dashboard login ----------
+async function loadAccount() {
+  try {
+    const a = await api('/api/account'), f = $('#accountForm').elements;
+    f.username.value = a.username || '';
+    for (const k of ['current_password', 'new_password', 'confirm']) f[k].value = '';
+    $('#accountNote').textContent = a.source === 'env'
+      ? 'Your login comes from ADMIN_USER / ADMIN_PASSWORD in .env. Saving here moves it into the dashboard, and the .env values stop working.'
+      : 'Changing these signs out every other browser.';
+  } catch (e) { $('#accountMsg').textContent = e.message; }
+}
+$('#accountForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target.elements, msg = $('#accountMsg');
+  if (f.new_password.value !== f.confirm.value) { msg.textContent = "The new passwords don't match"; return; }
+  msg.textContent = '';
+  try {
+    await api('/api/account', {method: 'PUT', body: {current_password: f.current_password.value, username: f.username.value,
+      new_password: f.new_password.value || null}});
+    await loadAccount();
+    msg.textContent = 'Saved';
+    toast('Login updated. Other browsers have been signed out');
+  } catch (err) { msg.textContent = err.message; }
+});
 
 let previewTimer;
 async function updatePreview() {
@@ -547,10 +655,11 @@ function setStep(step) {
   $(`#connectForm [data-step="${step}"] input`)?.focus();
 }
 function openConnect() {
-  if (!state.status?.telegram.configured) { showView('settings'); toast('Add TG_API_ID and TG_API_HASH to .env first', true); return; }
+  if (!state.status?.telegram.configured) { showView('settings'); toast('Enter your Telegram API ID and hash first'); setTimeout(() => $('#tgKeysForm input[name=api_id]')?.focus(), 100); return; }
   $('#connectErr').textContent = ''; setStep('phone'); $('#connectDlg').showModal();
 }
 $('#pillTg').addEventListener('click', () => { if (!state.status?.telegram.authorized) openConnect(); });
+$('#pillTg').style.cursor = 'pointer';
 $('#connectCancel').addEventListener('click', () => $('#connectDlg').close());
 $('#connectForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -585,5 +694,7 @@ $('#logoutBtn').addEventListener('click', async () => { await api('/api/logout',
     const was = state.status?.telegram.authorized;
     try { await loadStatus(); } catch { return; }
     if (!was && state.status.telegram.authorized) loadChats(true);
+    // keep the Telegram card current while Settings is open (unless the keys form is being typed in)
+    if (state.view === 'settings' && !editingTgKeys && !$('#tgAccount').contains(document.activeElement)) renderAccount();
   }, 15000);
 })();

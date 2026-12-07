@@ -4,22 +4,15 @@ services:
     image: telegram-nas:latest
     container_name: telegram-nas
     restart: unless-stopped
-    env_file: .env
-    # Match the owner of your NAS movie share so files land with the right permissions
-    user: "${PUID:-1000}:${PGID:-1000}"
+    # Everything (login, Telegram, NAS share, TMDB) is set up in the dashboard.
+    # .env is optional: it only needs HOST_PORT if you want a port other than 8081.
+    env_file:
+      - path: .env
+        required: false
+    user: "${PUID:-1000}:${PGID:-1000}"    # owner of ./data on the Docker host
     ports:
-      # host port (left) is set by HOST_PORT in .env; the app listens on 8080 inside the container
-      - "${HOST_PORT:-8081}:8080"
+      - "${HOST_PORT:-8081}:8080"          # dashboard on http://<docker-host>:8081
     volumes:
-      - ./data:/data                      # login session, database, temp downloads
-      - ${NAS_MOVIES_PATH:-/mnt/nas/movies}:/media/movies   # your NAS movies folder
-      # Or use the NFS volume below instead of a host path:
-      # - nas_movies:/media/movies
-
-# volumes:
-#   nas_movies:
-#     driver: local
-#     driver_opts:
-#       type: nfs
-#       o: "addr=192.168.1.10,nfsvers=4,rw,soft"
-#       device: ":/mnt/tank/media/movies"
+      - ./data:/data                       # login, settings, Telegram session, temp downloads
+      # Only used if you pick "Folder on the Docker host" in Settings instead of a network share:
+      - ${NAS_MOVIES_PATH:-./media}:/media/movies

@@ -17,7 +17,7 @@ That layout works as-is as a Jellyfin or Plex movie library (one library per lan
 
 ## What it does
 
-- **Login page:** single admin user/password from `.env`; the Telegram session is only reachable after that.
+- **Login page:** you create the username and password on first visit. The Telegram session is only reachable after signing in.
 - **Paste link:** the search bar's third mode (a pasted `http(s)://` link works in any mode). Direct files resume after a dropped connection; sites are handled by yt-dlp (first video of a page/playlist, best quality, merged to `.mkv`).
 - **Web Telegram:** chat list, message view, send messages, and press bots' inline buttons (most movie bots answer with a list of buttons).
 - **Search bar:**
@@ -35,41 +35,51 @@ That layout works as-is as a Jellyfin or Plex movie library (one library per lan
 - **Language sorting.** Three methods are tried in an order you choose:
   1. **Filename/caption:** "Malayalam", "Tamil", "Hindi", "Telugu", "Kannada", "Eng", and so on. Subtitle mentions ("English Subs", "ESub", "Subtitles: English") are ignored.
   2. **Audio track:** the language tag inside the file, read with `ffprobe`.
-  3. **TMDB:** the film's original language (optional, needs a free TMDB key).
+  3. **TMDB:** the film's original language (optional, needs a free TMDB key, added in Settings).
 
   If nothing matches, the file goes to `Unsorted/`. You can move any finished movie to another language folder from the Downloads page.
 - **Library:** what's on the NAS, grouped by language.
 
 ## Setup
 
-### 1. Get Telegram API keys (only for Telegram downloads)
-Go to <https://my.telegram.org> → **API development tools** → create an app (any name). Copy the **api_id** and **api_hash**.
+Everything is set up in the dashboard. There's nothing to fill in on the server except, optionally, the port.
 
-> This logs in as **your user account**, not a bot. Bots can only download files up to 20 MB, and movies are much bigger. User accounts can download files up to 2 GB (4 GB with Premium).
-
-Skip this step if you only want web links; leave `TG_API_ID`/`TG_API_HASH` empty.
-
-### 2. Configure
+### 1. Install
 ```bash
-cp .env.example .env
-nano .env        # set ADMIN_PASSWORD, SECRET_KEY, TG_API_ID, TG_API_HASH
-mkdir -p data    # the container user (PUID/PGID) must be able to write here
+git clone https://github.com/faithbhasi/media-downloader.git
+cd media-downloader
+mkdir -p data          # must be writable by the container user (uid 1000 by default)
+docker compose up -d --build
 ```
-**Where movies are saved** is set in the dashboard under **Settings → Where movies are saved**, so you don't need to mount anything:
+The dashboard runs on **http://<docker-host>:8081**. To use another port, create `.env` with `HOST_PORT=9000` (see `.env.example`) and run `docker compose up -d` again.
 
-- **Network share (SMB):** enter the NAS address, share name, an optional folder inside it, and a username and password. Press **Test connection**, then **Save location**. The app signs in to the share itself, and it only saves the location once it has connected and written a test file. The password is stored encrypted in `./data` (keyed to `SECRET_KEY`) and is never sent back to the browser. On TrueNAS, use an SMB share with a user that has write access.
-- **Folder on the Docker host:** the old way. Set `NAS_MOVIES_PATH` in `.env` to a folder on the Docker VM (for example where you mounted the NAS yourself), and `PUID`/`PGID` to the user that owns it.
+### 2. Create your login
+Open the dashboard straight away. On a fresh install the sign-in page shows **Create your login**, where you choose the username and password. Until you've done that, anyone on your network who opens the page could set it, so don't leave it waiting. You can change the login later under **Settings → Dashboard login**. The password is stored as a salted scrypt hash in `./data`.
+
+Locked out? Run `docker compose exec telegram-nas python -m app.reset_login` and the next visit shows **Create your login** again. Nothing else is touched.
+
+### 3. Settings
+- **Telegram account** (only for Telegram downloads):
+  1. Sign in at <https://my.telegram.org>, open **API development tools**, and create an app (any name).
+  2. Paste the **api_id** and **api_hash** into Settings and press **Save and continue**.
+  3. The dashboard connects and asks for your phone number, the code Telegram sends you, and your 2-step verification password if you use one.
+
+  This logs in as **your user account**, not a bot: bots can only download files up to 20 MB, and movies are much bigger. User accounts can download up to 2 GB (4 GB with Premium). The session is kept in `./data/telegram.session`, so you only sign in once.
+- **Where movies are saved:**
+  - **Network share (SMB):** enter the NAS address, share name, an optional folder inside it, and a username and password. Press **Test connection**, then **Save location**. The app signs in to the share itself, so nothing needs mounting on the VM. It only saves the location once it has connected and written a test file. On TrueNAS, use an SMB share with a user that has write access.
+  - **Folder on the Docker host:** set `NAS_MOVIES_PATH` in `.env` to a folder on the Docker VM, for example where you mounted the NAS yourself, and `PUID`/`PGID` to the user that owns it.
+- **Movie database (optional):** a free TMDB key gives cleaner titles and years, and a third way to detect the language.
+
+Passwords and keys entered in the dashboard are stored encrypted in `./data/app.db`, keyed to `./data/.secret_key` (or `SECRET_KEY` if you set one), and are never sent back to the browser. If that key changes, re-enter them.
 
 **Staging area.** Downloads are staged in `./data/incoming` on the Docker VM, then copied to the NAS when they finish, so the VM needs enough free disk for the movies being downloaded at once. With "Folder on the Docker host" you can avoid the copy by setting `INCOMING_DIR=/media/movies/.incoming`, so staging happens on the NAS itself (hidden folders are ignored by Jellyfin/Plex and by the Library page).
 
-If you change `SECRET_KEY` later, re-enter the share password in Settings.
-
-### 3. Run
+### Starting again from scratch
 ```bash
-docker compose up -d --build
-docker compose logs -f
+cd ~/media-downloader && docker compose down --rmi all --remove-orphans
+cd ~ && sudo rm -rf ~/media-downloader      # deletes the login, settings, Telegram session and history
 ```
-Open `http://<docker-host>:8081` (or whatever `HOST_PORT` is in `.env`), sign in, then (for Telegram) connect: enter your phone number, the code Telegram sends to your app, and your 2-step verification password if you use one. The session is stored in `./data/telegram.session`, so this is a one-time step.
+Then follow **Install** again. Movies already on the NAS are not touched.
 
 ### 4. First use
 - **Web link:** choose **Paste link** (or just paste a URL into the search bar), press Search, and watch it on **Downloads**.
@@ -90,10 +100,10 @@ Open `http://<docker-host>:8081` (or whatever `HOST_PORT` is in `.env`), sign in
 | Unknown language folder | `Unsorted` | |
 | Non-video files | `_Other files` | |
 
-Environment-only options: `INCOMING_DIR`, `MAX_ATTEMPTS`, `RETRY_BASE_SECONDS`, `TG_WAIT_SECONDS`, `YTDLP_MAX_HEIGHT`, `YTDLP_FORMAT` (see `.env.example`).
+Optional `.env` extras: `HOST_PORT`, `INCOMING_DIR`, `MAX_ATTEMPTS`, `RETRY_BASE_SECONDS`, `TG_WAIT_SECONDS`, `YTDLP_MAX_HEIGHT`, `YTDLP_FORMAT` (see `.env.example`).
 
 ## Security notes
-- Anyone who can sign in to this dashboard can read and send messages as your Telegram account, and make the server fetch any URL it can reach. Use a strong `ADMIN_PASSWORD` (the app refuses the example one) and keep it on your LAN or behind Tailscale or a VPN. Don't port-forward it.
+- Anyone who can sign in to this dashboard can read and send messages as your Telegram account, and make the server fetch any URL it can reach. Use a strong dashboard password and keep it on your LAN or behind Tailscale or a VPN. Don't port-forward it.
 - If you put it behind an HTTPS reverse proxy, set `COOKIE_SECURE=true`.
 - `./data/telegram.session` is effectively a logged-in Telegram device. Protect it like a password. You can revoke it any time in Telegram → Settings → Devices.
 

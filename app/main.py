@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
+import re
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, sorter, storage, web
+from . import accounts, config, db, sorter, storage, vault, web
 from .downloader import downloader
 from .tg import tg
 
@@ -30,15 +30,13 @@ STATIC = Path(__file__).parent / "static"
 async def lifespan(_: FastAPI):
     config.ensure_dirs()
     db.conn()
-    if problem := config.password_problem():
-        log.error("%s - nobody will be able to sign in until that is fixed", problem)
-    # connect in the background so the dashboard still loads if Telegram is unreachable
-    tg_task = asyncio.create_task(tg.start())
+    if accounts.needs_setup():
+        log.warning("No dashboard login yet - open the dashboard to create one")
+    tg.launch()  # connects in the background so the dashboard still loads if Telegram is unreachable
     await downloader.start()
     try:
         yield
     finally:
-        tg_task.cancel()
         await downloader.stop()
         await tg.stop()
 
@@ -53,7 +51,8 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 # ---------- auth ----------
 def require_user(request: Request) -> str:
     user = request.session.get("user")
-    if not user:
+    # a changed (or reset) login signs out every browser that used the old one
+    if not user or request.session.get("v") != accounts.version():
         raise HTTPException(401, "Not logged in")
     # simple CSRF guard: state-changing calls must come from our own JS
     if request.method not in ("GET", "HEAD") and request.headers.get("x-requested-with") != "tgnas":
@@ -76,24 +75,70 @@ class LoginBody(BaseModel):
 _failed: dict[str, int] = {}
 
 
+def _sign_in(request: Request, user: str) -> None:
+    request.session.clear()
+    request.session["user"] = user
+    request.session["v"] = accounts.version()
+
+
+@app.get("/api/auth-state")
+async def auth_state():
+    """For the sign-in page: show "Create your login" on a fresh install."""
+    return {"setup": accounts.needs_setup()}
+
+
+@app.post("/api/setup")
+async def setup(body: LoginBody, request: Request):
+    """First run only: create the dashboard login."""
+    if not accounts.needs_setup():
+        raise HTTPException(409, "A login already exists. Sign in instead")
+    if problem := accounts.problem(body.username, body.password):
+        raise HTTPException(400, problem)
+    await asyncio.to_thread(accounts.save, body.username, body.password)
+    log.info("Dashboard login created for %s", body.username.strip())
+    _sign_in(request, body.username.strip())
+    return {"ok": True}
+
+
 @app.post("/api/login")
 async def login(body: LoginBody, request: Request):
-    if problem := config.password_problem():
-        raise HTTPException(503, problem)
+    if accounts.needs_setup():
+        raise HTTPException(409, "No login has been created yet. Reload the page to create one")
     ip = request.client.host if request.client else "?"
     if _failed.get(ip, 0) >= 5:
         await asyncio.sleep(3)  # slow down guessing
-    # compare as bytes: hmac.compare_digest raises TypeError on non-ASCII str (e.g. a user typing "fäith")
-    ok = hmac.compare_digest(body.username.encode(), config.ADMIN_USER.encode()) \
-        and hmac.compare_digest(body.password.encode(), config.ADMIN_PASSWORD.encode())
-    if not ok:
+    if not await asyncio.to_thread(accounts.verify, body.username, body.password):
         _failed[ip] = _failed.get(ip, 0) + 1
         await asyncio.sleep(0.8)
         raise HTTPException(401, "Wrong username or password")
     _failed.pop(ip, None)
-    request.session.clear()
-    request.session["user"] = body.username
+    _sign_in(request, body.username)
     return {"ok": True}
+
+
+class AccountBody(BaseModel):
+    current_password: str
+    username: str
+    new_password: str | None = None
+
+
+@app.get("/api/account")
+async def get_account(_: str = Depends(require_user)):
+    return {"username": accounts.username(), "source": accounts.source()}
+
+
+@app.put("/api/account")
+async def put_account(body: AccountBody, request: Request, user: str = Depends(require_user)):
+    """Change the dashboard username and/or password. Other signed-in browsers are signed out."""
+    if not await asyncio.to_thread(accounts.verify, user, body.current_password):
+        await asyncio.sleep(0.8)
+        raise HTTPException(400, "Your current password isn't right")
+    new_pw = body.new_password or body.current_password
+    if problem := accounts.problem(body.username, new_pw):
+        raise HTTPException(400, problem)
+    await asyncio.to_thread(accounts.save, body.username, new_pw)
+    _sign_in(request, body.username.strip())
+    return {"username": accounts.username(), "source": accounts.source()}
 
 
 @app.post("/api/logout")
@@ -104,7 +149,7 @@ async def logout(request: Request):
 
 @app.get("/")
 async def index(request: Request):
-    if not request.session.get("user"):
+    if not request.session.get("user") or request.session.get("v") != accounts.version():
         return RedirectResponse("/login")
     return FileResponse(STATIC / "index.html")
 
@@ -129,7 +174,7 @@ async def status(user: str = Depends(require_user)):
               "root": storage.current().root_display(), "error": "The NAS didn't answer in time"}
     return {"user": user, "telegram": tg.status(), "media_root": st["root"], "media_kind": st["kind"],
             "media_writable": bool(st["ok"] and st["writable"] is not False), "media_free": st["free"],
-            "media_error": st["error"], "tmdb": bool(config.TMDB_API_KEY), "languages": sorter.language_names()}
+            "media_error": st["error"], "media_setup_needed": storage.setup_needed(), "tmdb": bool(vault.tmdb_key()), "languages": sorter.language_names()}
 
 
 # ---------- NAS storage ----------
@@ -245,16 +290,37 @@ class CodeBody(BaseModel):
     password: str | None = None
 
 
+def _tg_error(e: Exception) -> str:
+    """Telethon's errors, in words a person can act on."""
+    from telethon import errors as E
+
+    if isinstance(e, (E.ApiIdInvalidError, E.ApiIdPublishedFloodError)):
+        return "Telegram rejected the API ID/hash. Copy them again from my.telegram.org → API development tools"
+    if isinstance(e, (E.PhoneNumberInvalidError, E.PhoneNumberUnoccupiedError)):
+        return "That phone number isn't valid. Include the country code, e.g. +44 7…"
+    if isinstance(e, E.PhoneNumberBannedError):
+        return "Telegram says this phone number is banned"
+    if isinstance(e, E.PhoneCodeInvalidError):
+        return "That code isn't right. Check the latest message from Telegram"
+    if isinstance(e, E.PhoneCodeExpiredError):
+        return "That code has expired. Close this and send a new one"
+    if isinstance(e, E.PasswordHashInvalidError):
+        return "Wrong two-step verification password"
+    if isinstance(e, E.FloodWaitError):
+        return f"Telegram asks you to wait {max(1, e.seconds // 60)} minute(s) before trying again"
+    return str(e) or type(e).__name__
+
+
 @app.post("/api/tg/send-code")
 async def tg_send_code(body: PhoneBody, _: str = Depends(require_user)):
     if not tg.configured:
-        raise HTTPException(503, "Set TG_API_ID and TG_API_HASH first")
+        raise HTTPException(503, "Enter your Telegram API ID and hash in Settings first")
     if not (tg.client and tg.client.is_connected()):
         raise HTTPException(503, tg.error or "Still connecting to Telegram, try again in a moment")
     try:
         await tg.send_code(body.phone.strip())
     except Exception as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, _tg_error(e))
     return {"ok": True}
 
 
@@ -263,7 +329,93 @@ async def tg_sign_in(body: CodeBody, _: str = Depends(require_user)):
     try:
         return await tg.sign_in(body.code.strip() if body.code else None, body.password)
     except Exception as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, _tg_error(e))
+
+
+class TgApiBody(BaseModel):
+    api_id: str
+    api_hash: str | None = None
+
+
+def _tg_api_public() -> dict:
+    api_id, _, source = tg.credentials()
+    return {"api_id": api_id or None, "source": source}
+
+
+@app.get("/api/tg/api")
+async def tg_api(_: str = Depends(require_user)):
+    return _tg_api_public()
+
+
+@app.put("/api/tg/api")
+async def put_tg_api(body: TgApiBody, _: str = Depends(require_user)):
+    """Save the API ID/hash from my.telegram.org and reconnect with them. A blank hash keeps the saved one."""
+    api_id = body.api_id.strip()
+    if not api_id.isdigit() or not 0 < int(api_id) < 2 ** 31:
+        raise HTTPException(400, "The API ID is a number, e.g. 12345678")
+    api_hash = (body.api_hash or "").strip().lower()
+    if not api_hash:
+        saved = vault.get("telegram_api") or {}
+        api_hash = vault.decrypt(saved["api_hash_enc"]) if saved.get("api_hash_enc") else None
+        if not api_hash:
+            raise HTTPException(400, "Enter the API hash")
+    elif not re.fullmatch(r"[0-9a-f]{32}", api_hash):
+        raise HTTPException(400, "The API hash is 32 letters and numbers (0-9, a-f). Copy it again from my.telegram.org")
+    vault.put("telegram_api", {"api_id": int(api_id), "api_hash_enc": vault.encrypt(api_hash)})
+    await tg.restart()
+    return {**_tg_api_public(), "telegram": tg.status()}
+
+
+@app.delete("/api/tg/api")
+async def delete_tg_api(_: str = Depends(require_user)):
+    vault.delete("telegram_api")
+    await tg.restart()
+    return {**_tg_api_public(), "telegram": tg.status()}
+
+
+# ---------- TMDB ----------
+class TmdbBody(BaseModel):
+    key: str
+
+
+async def _tmdb_check(key: str) -> str | None:
+    """None if TMDB accepts the key; a message if it rejects it. Network trouble is not held against the key."""
+    import httpx
+
+    headers, params = {}, {}
+    if key.startswith("eyJ"):
+        headers["Authorization"] = f"Bearer {key}"
+    else:
+        params["api_key"] = key
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get("https://api.themoviedb.org/3/configuration", params=params, headers=headers)
+    except httpx.HTTPError:
+        return None
+    return "TMDB rejected this key. Copy the API key (or read access token) from themoviedb.org → Settings → API" \
+        if r.status_code == 401 else None
+
+
+@app.get("/api/tmdb")
+async def get_tmdb(_: str = Depends(require_user)):
+    return {"set": bool(vault.tmdb_key()), "source": vault.tmdb_source()}
+
+
+@app.put("/api/tmdb")
+async def put_tmdb(body: TmdbBody, _: str = Depends(require_user)):
+    key = body.key.strip()
+    if not key:
+        raise HTTPException(400, "Paste your TMDB key")
+    if problem := await _tmdb_check(key):
+        raise HTTPException(400, problem)
+    vault.put("tmdb", {"key_enc": vault.encrypt(key)})
+    return {"set": True, "source": "dashboard"}
+
+
+@app.delete("/api/tmdb")
+async def delete_tmdb(_: str = Depends(require_user)):
+    vault.delete("tmdb")
+    return {"set": bool(vault.tmdb_key()), "source": vault.tmdb_source()}
 
 
 @app.post("/api/tg/logout")

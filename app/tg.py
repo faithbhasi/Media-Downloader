@@ -12,7 +12,7 @@ from telethon import TelegramClient, events, utils
 from telethon.errors import SessionPasswordNeededError
 from telethon.tl import types
 
-from . import config, db, sorter
+from . import config, db, sorter, vault
 
 log = logging.getLogger("tg")
 
@@ -32,17 +32,48 @@ class Telegram:
         self._thumbs: OrderedDict[tuple[int, int], bytes] = OrderedDict()
         self.on_auto_file = None  # set by downloader: async fn(message, chat_title)
         self.error: str | None = None
+        self._task: asyncio.Task | None = None
 
-    # ---------- lifecycle ----------
+    # ---------- API keys ----------
+    @staticmethod
+    def credentials() -> tuple[int, str, str]:
+        """(api_id, api_hash, where from): keys saved in the dashboard win over TG_API_ID/TG_API_HASH in .env."""
+        saved = vault.get("telegram_api")
+        if saved and saved.get("api_id") and saved.get("api_hash_enc"):
+            api_hash = vault.decrypt(saved["api_hash_enc"])
+            if api_hash:
+                return int(saved["api_id"]), api_hash, "dashboard"
+        if config.TG_API_ID and config.TG_API_HASH:
+            return config.TG_API_ID, config.TG_API_HASH, "env"
+        return 0, "", ""
+
     @property
     def configured(self) -> bool:
-        return bool(config.TG_API_ID and config.TG_API_HASH)
+        return bool(self.credentials()[0])
+
+    # ---------- lifecycle ----------
+    def launch(self) -> None:
+        """Connect in the background, so the dashboard still loads if Telegram is unreachable."""
+        if self._task and not self._task.done():
+            self._task.cancel()
+        self._task = asyncio.create_task(self.start())
+
+    async def restart(self) -> None:
+        """Reconnect with the current API keys (after they were changed in the dashboard)."""
+        await self.stop()
+        self.client, self.authorized, self.me, self.error = None, False, None, None
+        self._code_hash, self._dialogs_cache = None, (0, [])
+        self.launch()
 
     async def start(self) -> None:
-        if not self.configured:
-            log.warning("TG_API_ID / TG_API_HASH not set; Telegram disabled")
+        api_id, api_hash, _ = self.credentials()
+        if not api_id:
+            saved = vault.get("telegram_api")
+            if saved and saved.get("api_hash_enc"):
+                self.error = "The saved API hash can't be read (SECRET_KEY changed). Enter it again in Settings"
+            log.warning("No Telegram API ID/hash yet (set them in Settings); Telegram disabled")
             return
-        self.client = TelegramClient(config.TG_SESSION, config.TG_API_ID, config.TG_API_HASH,
+        self.client = TelegramClient(config.TG_SESSION, api_id, api_hash,
                                      device_model="Telegram NAS Dashboard", app_version="1.0")
         self.client.add_event_handler(self._on_new_message, events.NewMessage(incoming=True))
         # some bots edit a "searching..." message into one that carries the file
@@ -63,6 +94,9 @@ class Telegram:
                 delay = min(delay * 2, 300)
 
     async def stop(self) -> None:
+        if self._task and not self._task.done():
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
         if self.client:
             await self.client.disconnect()
 
@@ -82,7 +116,9 @@ class Telegram:
 
     def status(self) -> dict:
         connected = bool(self.client and self.client.is_connected())
-        return {"configured": self.configured, "connected": connected, "authorized": self.authorized,
+        api_id, _, source = self.credentials()
+        return {"configured": bool(api_id), "api_id": api_id or None, "api_source": source,
+                "connected": connected, "authorized": self.authorized,
                 "me": self.me, "awaiting_code": bool(self._code_hash), "error": self.error}
 
     # ---------- login ----------
