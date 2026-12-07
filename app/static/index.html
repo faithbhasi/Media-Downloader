@@ -28,7 +28,7 @@
 
     <div class="top-status">
       <span class="pill" id="pillTg" title="Telegram connection">Telegram</span>
-      <span class="pill" id="pillNas" title="NAS media folder">NAS</span>
+      <button type="button" class="pill" id="pillNas" title="NAS storage">NAS</button>
       <button class="btn ghost small" id="logoutBtn">Sign out</button>
     </div>
   </header>
@@ -131,6 +131,47 @@
         <h3>Telegram account</h3>
         <div id="tgAccount"></div>
       </div>
+
+      <form class="card" id="storageForm" autocomplete="off">
+        <h3>Where movies are saved</h3>
+        <div class="seg st-seg" role="radiogroup" aria-label="Storage type">
+          <button type="button" class="seg-btn" data-type="smb" role="radio" aria-checked="false">Network share (SMB)</button>
+          <button type="button" class="seg-btn" data-type="local" role="radio" aria-checked="false">Folder on the Docker host</button>
+        </div>
+        <div data-for="smb">
+          <p class="muted">The app signs in to the share itself, so there's nothing to mount on the VM. On TrueNAS this is an SMB share, and the user needs write access to it.</p>
+        </div>
+        <div class="grid2" data-for="smb">
+          <label>NAS address
+            <input name="server" placeholder="10.0.3.20" autocomplete="off" spellcheck="false">
+            <small>An IP address is the most reliable. You can also paste a full <code>\\nas\share\folder</code> path here.</small>
+          </label>
+          <label>Share name
+            <input name="share" placeholder="media" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Folder inside the share
+            <input name="folder" placeholder="Movies (optional)" autocomplete="off" spellcheck="false">
+            <small>Created if it doesn't exist yet.</small>
+          </label>
+          <label>Username
+            <input name="username" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Password
+            <input name="password" type="password" autocomplete="new-password">
+            <small id="pwHint">Stored encrypted on this server and never shown again.</small>
+          </label>
+          <label>Domain
+            <input name="domain" placeholder="Leave blank" autocomplete="off" spellcheck="false">
+            <small>Only for Active Directory accounts.</small>
+          </label>
+        </div>
+        <p class="muted" data-for="local" hidden>Movies go to <span class="mono" id="localRoot"></span> in the container, which is the host folder set by <code>NAS_MOVIES_PATH</code> in <code>.env</code>. Use this if you've mounted the NAS on the Docker VM yourself.</p>
+        <div class="st-result" id="stResult" role="status" aria-live="polite"></div>
+        <div class="actions">
+          <button type="button" class="btn" id="stTest">Test connection</button>
+          <button type="submit" class="btn primary" id="stSave">Save location</button>
+        </div>
+      </form>
 
       <form class="card" id="settingsForm">
         <h3>Searching &amp; downloading</h3>

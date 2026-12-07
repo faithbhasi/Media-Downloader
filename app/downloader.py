@@ -5,6 +5,7 @@ import asyncio
 import errno
 import logging
 import os
+import posixpath
 import re
 import shutil
 import threading
@@ -14,7 +15,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import config, db, sorter, web
+from . import config, db, sorter, storage, web
 from .tg import CHUNK, tg
 
 log = logging.getLogger("downloader")
@@ -95,7 +96,16 @@ class Downloader:
         and its file is still on the NAS (so a deleted movie can be fetched again)."""
         if row["status"] in db.ACTIVE:
             return True
-        return row["status"] == "done" and bool(row["dest_path"]) and Path(row["dest_path"]).exists()
+        if row["status"] != "done" or not row["dest_path"]:
+            return False
+        st = storage.current()
+        rel = st.rel_of(row["dest_path"])
+        if rel is None:  # saved to a storage location that is no longer configured
+            return Path(row["dest_path"]).exists()
+        try:
+            return st.exists(rel)
+        except Exception:  # NAS unreachable right now: don't start a duplicate download
+            return True
 
     async def _auto(self, msg: dict, chat_title: str) -> None:
         dl = self.enqueue(msg, chat_title, auto=True)
@@ -144,16 +154,26 @@ class Downloader:
             raise ValueError("Only finished downloads can be moved")
         if not row["is_video"]:
             raise ValueError("Only movies are sorted by language")
-        src = Path(row["dest_path"])
-        if not src.exists():
+        st = storage.current()
+        src = st.rel_of(row["dest_path"])
+        if src is None:
+            raise ValueError("This movie was saved to a different NAS location than the one in Settings now")
+        try:
+            there = st.exists(src)
+        except storage.StorageError as e:
+            raise ValueError(str(e))
+        except Exception as e:
+            raise ValueError(f"Can't reach the NAS: {storage.friendly(e, getattr(st, 'cfg', {}))}")
+        if not there:
             raise ValueError("File is no longer at its saved location")
         info = {"title": row["title"], "year": row["year"], "language": language}
-        wanted = sorter.build_dest(info, src.suffix, db.get_settings())
-        dest = src if wanted == src else sorter.move_into_place(src, wanted)
+        wanted = sorter.build_dest(info, posixpath.splitext(src)[1], db.get_settings())
+        wanted = wanted.relative_to(config.MEDIA_ROOT).as_posix()
+        dest = src if wanted == src else st.move(src, wanted)
         if dest != src:
-            self._cleanup_empty(src.parent)
+            st.cleanup_empty(storage.parent(src))
         db.update_download(dl_id, language=language, language_source="set manually",
-                           language_override=language, dest_path=str(dest))
+                           language_override=language, dest_path=st.display(dest))
         return db.get_download(dl_id)
 
     def view(self, row: dict) -> dict:
@@ -193,19 +213,30 @@ class Downloader:
 
     @staticmethod
     def _check_space(needed: int) -> None:
-        """Fail early, with a clear message, instead of after hours of downloading."""
+        """Fail early, with a clear message, instead of after hours of downloading.
+        Blocking (it may ask the NAS), so call it with asyncio.to_thread."""
         if needed <= 0:
             return
-        checked = set()
-        for d in (config.INCOMING_DIR, config.MEDIA_ROOT):
+        st = storage.current()
+        places = [(config.INCOMING_DIR, None)]
+        if st.kind == "local":
+            places.append((config.MEDIA_ROOT, None))
+        else:
             try:
-                dev = os.stat(d).st_dev
-                if dev in checked:
+                places.append((st.root_display(), st.free()))
+            except Exception:
+                pass  # NAS unreachable now: the copy at the end will say so
+        checked = set()
+        for d, free in places:
+            if free is None:
+                try:
+                    dev = os.stat(d).st_dev
+                    if dev in checked:
+                        continue
+                    checked.add(dev)
+                    free = shutil.disk_usage(d).free
+                except OSError:
                     continue
-                checked.add(dev)
-                free = shutil.disk_usage(d).free
-            except OSError:
-                continue
             if free < needed + _SPACE_MARGIN:
                 raise web.DownloadError(f"Not enough free space in {d}: need {_fmt(needed)}, have {_fmt(free)}")
 
@@ -242,6 +273,19 @@ class Downloader:
             if now - last[0] > 5:  # persist occasionally so a restart shows something sensible
                 last[0] = now
                 db.update_download(dl_id, done_bytes=done, size=total or 0)
+        return cb
+
+    @staticmethod
+    def _copy_cb(dl_id: int):
+        """Shows "Copying to NAS... 40%" while a finished download is sent to an SMB share."""
+        last = [0.0]
+
+        def cb(done: int, total: int) -> None:
+            now = time.time()
+            if now - last[0] > 2 or done == total:
+                last[0] = now
+                pct = int(100 * done / total) if total else 100
+                db.update_download(dl_id, note=f"Copying to NAS... {pct}% ({_fmt(done)} of {_fmt(total)})")
         return cb
 
     @staticmethod
@@ -283,7 +327,7 @@ class Downloader:
         part = self._part_path(dl_id)
         size = msg.file.size or row["size"] or 0
         have = part.stat().st_size if part.exists() else 0
-        self._check_space(size - have)
+        await asyncio.to_thread(self._check_space, size - have)
         await tg.download_file(msg, part, self._progress_cb(dl_id, have - have % CHUNK), size)
         return {"path": part, "name": name, "ext": ext, "caption": row["caption"], "hint": None, "year": None,
                 "title": None, "is_video": bool(row["is_video"])}
@@ -296,7 +340,7 @@ class Downloader:
             ext = Path(name).suffix
             part = self._part_path(dl_id)
             have = part.stat().st_size if part.exists() else 0
-            self._check_space((info["size"] or 0) - have)
+            await asyncio.to_thread(self._check_space, (info["size"] or 0) - have)
             db.update_download(dl_id, file_name=name, size=info["size"] or 0, is_video=1 if info["video"] else 0)
             await web.download_file(info["url"], part, self._progress_cb(dl_id, have), info["size"])
             return {"path": part, "name": name, "ext": ext, "caption": None, "hint": None, "year": None,
@@ -365,10 +409,13 @@ class Downloader:
                 stem = sorter.safe(Path(name).stem, max_bytes=200 - len(ext.encode()))
                 dest = config.MEDIA_ROOT / sorter.safe(settings.get("other_folder") or "_Other files") / (stem + ext)
 
-            final = await asyncio.to_thread(sorter.move_into_place, path, dest)
+            st = storage.current()
+            rel = dest.relative_to(config.MEDIA_ROOT).as_posix()
+            final = st.display(await asyncio.to_thread(st.put, path, rel, self._copy_cb(dl_id)))
             finished = True
-            db.update_download(dl_id, status="done", dest_path=str(final), title=info["title"], year=info["year"],
-                               language=info["language"], language_source=info["language_source"], error=None)
+            db.update_download(dl_id, status="done", dest_path=final, title=info["title"], year=info["year"],
+                               language=info["language"], language_source=info["language_source"], error=None,
+                               note=None)
             log.info("Saved #%s to %s (%s via %s)", dl_id, final, info["language"], info["language_source"])
         except asyncio.CancelledError:
             if not self._stopping and not finished:  # user cancelled or removed it: drop the partial file
@@ -384,16 +431,6 @@ class Downloader:
             if finished:  # staging leftovers (e.g. the yt-dlp work folder) are no longer needed
                 self._remove_partials(dl_id)
             self._wake.set()
-
-    @staticmethod
-    def _cleanup_empty(folder: Path) -> None:
-        root = config.MEDIA_ROOT.resolve()
-        try:
-            while folder.resolve() != root and folder.is_dir() and not any(folder.iterdir()):
-                folder.rmdir()
-                folder = folder.parent
-        except OSError:
-            pass
 
 
 downloader = Downloader()

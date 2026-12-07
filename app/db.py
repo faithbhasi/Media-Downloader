@@ -94,6 +94,8 @@ def x(sql: str, args: tuple = ()) -> int:
 def get_settings() -> dict[str, Any]:
     s = dict(config.DEFAULTS)
     for r in q("SELECT key, value FROM settings"):
+        if r["key"] not in config.DEFAULTS:  # e.g. the NAS login, which has its own (password-free) API
+            continue
         try:
             s[r["key"]] = json.loads(r["value"])
         except json.JSONDecodeError:
