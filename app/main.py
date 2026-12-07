@@ -8,8 +8,6 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import shutil
-
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
@@ -18,7 +16,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, sorter, web
+from . import config, db, sorter, storage, web
 from .downloader import downloader
 from .tg import tg
 
@@ -124,13 +122,58 @@ async def health():
 # ---------- status + settings ----------
 @app.get("/api/status")
 async def status(user: str = Depends(require_user)):
-    media_ok = config.MEDIA_ROOT.exists() and os.access(config.MEDIA_ROOT, os.W_OK)
+    try:  # an SMB share is checked over the network: never let a slow NAS hang the page
+        st = await asyncio.wait_for(asyncio.to_thread(storage.status), timeout=20)
+    except asyncio.TimeoutError:
+        st = {"ok": False, "writable": False, "free": None, "kind": storage.load_config().get("type", "local"),
+              "root": storage.current().root_display(), "error": "The NAS didn't answer in time"}
+    return {"user": user, "telegram": tg.status(), "media_root": st["root"], "media_kind": st["kind"],
+            "media_writable": bool(st["ok"] and st["writable"] is not False), "media_free": st["free"],
+            "media_error": st["error"], "tmdb": bool(config.TMDB_API_KEY), "languages": sorter.language_names()}
+
+
+# ---------- NAS storage ----------
+@app.get("/api/storage")
+async def get_storage(_: str = Depends(require_user)):
+    return storage.public_config()
+
+
+def _storage_from_body(body: dict) -> dict:
+    kind = body.get("type")
+    if kind == "local":
+        return {"type": "local"}
+    if kind != "smb":
+        raise HTTPException(400, "Storage type must be 'smb' or 'local'")
     try:
-        free = shutil.disk_usage(config.MEDIA_ROOT).free if config.MEDIA_ROOT.exists() else None
-    except OSError:
-        free = None
-    return {"user": user, "telegram": tg.status(), "media_root": str(config.MEDIA_ROOT), "media_writable": media_ok,
-            "media_free": free, "tmdb": bool(config.TMDB_API_KEY), "languages": sorter.language_names()}
+        return storage.normalise_smb(body, storage.load_config())
+    except storage.StorageError as e:
+        raise HTTPException(400, str(e))
+
+
+async def _check(cfg: dict) -> dict:
+    st = storage.SMBStorage(cfg) if cfg["type"] == "smb" else storage.LocalStorage()
+    try:
+        res = await asyncio.wait_for(asyncio.to_thread(st.check, True), timeout=45)
+    except asyncio.TimeoutError:
+        res = {"ok": False, "writable": False, "free": None, "error": "The NAS didn't answer in time"}
+    return {**res, "root": st.root_display()}
+
+
+@app.post("/api/storage/test")
+async def test_storage(body: dict, _: str = Depends(require_user)):
+    """Try the details from the form without saving them."""
+    return await _check(_storage_from_body(body))
+
+
+@app.put("/api/storage")
+async def put_storage(body: dict, _: str = Depends(require_user)):
+    """Save the NAS location. A share is only saved once it has been reached and written to."""
+    cfg = _storage_from_body(body)
+    res = await _check(cfg)
+    if cfg["type"] == "smb" and not res["ok"]:
+        raise HTTPException(400, res["error"] or "Couldn't connect to the share")
+    storage.save_config(cfg)
+    return {"storage": storage.public_config(cfg), "check": res}
 
 
 @app.get("/api/settings")
@@ -188,7 +231,8 @@ async def preview_path(body: dict, _: str = Depends(require_user)):
     title, year = sorter.guess_title_year(name, None)
     lang = sorter.lang_from_text(name) or s.get("fallback_language") or "Unsorted"
     dest = sorter.build_dest({"title": title, "year": year, "language": lang}, Path(name).suffix, s)
-    return {"path": str(dest), "title": title, "year": year, "language": lang}
+    shown = storage.current().display(dest.relative_to(config.MEDIA_ROOT).as_posix())
+    return {"path": shown, "title": title, "year": year, "language": lang}
 
 
 # ---------- telegram login ----------
@@ -404,29 +448,40 @@ async def clear(_: str = Depends(require_user)):
 # ---------- library ----------
 @app.get("/api/library")
 async def library(_: str = Depends(require_user)):
+    def is_video(name: str) -> bool:
+        return Path(name).suffix.lower() in sorter.VIDEO_EXTS
+
     def scan():
-        root = config.MEDIA_ROOT
+        st = storage.current()
         out = []
-        if not root.exists():
+        try:
+            top = st.listdir("")
+        except FileNotFoundError:
             return out
+        except storage.StorageError as e:
+            raise HTTPException(502, str(e))
+        except Exception as e:
+            if getattr(e, "errno", None) == 2:  # folder not created yet: nothing saved so far
+                return out
+            raise HTTPException(502, f"Can't read the NAS: {storage.friendly(e, getattr(st, 'cfg', {}))}")
         other = db.get_settings()["other_folder"]
-        for lang in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        for lang in sorted((e for e in top if e.is_dir and not e.name.startswith(".")), key=lambda e: e.name):
             items = []
             try:
-                entries = sorted(lang.iterdir())
-            except OSError:
+                entries = sorted(st.listdir(lang.name), key=lambda e: e.name)
+            except Exception:
                 continue
-            for p in entries:
-                if p.name.startswith("."):
+            for e in entries:
+                if e.name.startswith("."):
                     continue
-                try:
-                    if p.is_dir():
-                        vids = [f for f in p.iterdir() if f.suffix.lower() in sorter.VIDEO_EXTS]
-                        items.append({"name": p.name, "files": len(vids), "size": sum(f.stat().st_size for f in vids)})
-                    elif p.suffix.lower() in sorter.VIDEO_EXTS or lang.name == other:
-                        items.append({"name": p.name, "files": 1, "size": p.stat().st_size})
-                except OSError:  # file vanished or unreadable mid-scan
-                    continue
+                if e.is_dir:
+                    try:
+                        vids = [f for f in st.listdir(f"{lang.name}/{e.name}") if not f.is_dir and is_video(f.name)]
+                    except Exception:  # vanished or unreadable mid-scan
+                        continue
+                    items.append({"name": e.name, "files": len(vids), "size": sum(f.size for f in vids)})
+                elif is_video(e.name) or lang.name == other:
+                    items.append({"name": e.name, "files": 1, "size": e.size})
             out.append({"language": lang.name, "count": len(items), "items": items})
         return out
 

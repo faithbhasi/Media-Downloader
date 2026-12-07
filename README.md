@@ -52,12 +52,17 @@ Skip this step if you only want web links; leave `TG_API_ID`/`TG_API_HASH` empty
 ### 2. Configure
 ```bash
 cp .env.example .env
-nano .env        # set ADMIN_PASSWORD, SECRET_KEY, TG_API_ID, TG_API_HASH, NAS_MOVIES_PATH, PUID/PGID
+nano .env        # set ADMIN_PASSWORD, SECRET_KEY, TG_API_ID, TG_API_HASH
 mkdir -p data    # the container user (PUID/PGID) must be able to write here
 ```
-`NAS_MOVIES_PATH` is the folder on the Docker host where your NAS movie share is mounted (for example an NFS mount of a TrueNAS dataset). The compose file also has a commented-out NFS volume if you'd rather mount it directly. Set `PUID`/`PGID` to the user that owns that share.
+**Where movies are saved** is set in the dashboard under **Settings → Where movies are saved**, so you don't need to mount anything:
 
-**Staging area.** Downloads are staged in `./data/incoming` and then moved to the NAS. If that's a different disk from the NAS, a finished movie is copied across. To avoid the copy, set `INCOMING_DIR=/media/movies/.incoming` so staging happens on the NAS itself (hidden folders are ignored by Jellyfin/Plex and by the Library page).
+- **Network share (SMB):** enter the NAS address, share name, an optional folder inside it, and a username and password. Press **Test connection**, then **Save location**. The app signs in to the share itself, and it only saves the location once it has connected and written a test file. The password is stored encrypted in `./data` (keyed to `SECRET_KEY`) and is never sent back to the browser. On TrueNAS, use an SMB share with a user that has write access.
+- **Folder on the Docker host:** the old way. Set `NAS_MOVIES_PATH` in `.env` to a folder on the Docker VM (for example where you mounted the NAS yourself), and `PUID`/`PGID` to the user that owns it.
+
+**Staging area.** Downloads are staged in `./data/incoming` on the Docker VM, then copied to the NAS when they finish, so the VM needs enough free disk for the movies being downloaded at once. With "Folder on the Docker host" you can avoid the copy by setting `INCOMING_DIR=/media/movies/.incoming`, so staging happens on the NAS itself (hidden folders are ignored by Jellyfin/Plex and by the Library page).
+
+If you change `SECRET_KEY` later, re-enter the share password in Settings.
 
 ### 3. Run
 ```bash
@@ -94,7 +99,8 @@ Environment-only options: `INCOMING_DIR`, `MAX_ATTEMPTS`, `RETRY_BASE_SECONDS`, 
 
 ## Troubleshooting
 - **Container exits with "Permission denied" on `/data`:** `mkdir -p data && chown <PUID>:<PGID> data` on the host.
-- **"NAS not writable" pill:** the container user can't write to `/media/movies`. Check `PUID`/`PGID` and the share permissions.
+- **"NAS unreachable" pill (network share):** hover it for the reason, or click it to open Settings and press **Test connection**. The usual causes are a wrong password, a share name typo, or the NAS being off. Use the NAS's IP address: names like `nas.local` often don't resolve inside Docker.
+- **"NAS not writable" pill (folder on the Docker host):** the container user can't write to `/media/movies`. Check `NAS_MOVIES_PATH`, `PUID`/`PGID` and the folder's permissions.
 - **"Not enough free space":** the check covers both the staging folder and the NAS share. Free some space and press Retry; the partial file is kept and resumed.
 - **Downloads are slow:** Telegram limits per-connection speed. `cryptg` is included to keep CPU from being the bottleneck. Raising "Downloads at once" helps when several files are queued.
 - **The wrong language was picked:** use the "Move to…" dropdown on the download, or change the detection order. Multi-audio releases use the file's *default* audio track.

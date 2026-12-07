@@ -44,9 +44,12 @@ async function loadStatus() {
     : !tg.configured ? 'Telegram · no API key'
     : !tg.connected ? 'Telegram · connecting…' : 'Telegram · sign in';
   pTg.title = tg.error || 'Telegram connection';
-  pNas.className = 'pill ' + (state.status.media_writable ? 'ok' : 'bad');
-  pNas.textContent = state.status.media_writable ? 'NAS ready' : 'NAS not writable';
-  pNas.title = state.status.media_root + (state.status.media_free != null ? ` · ${fmtSize(state.status.media_free)} free` : '');
+  const s = state.status;
+  pNas.className = 'pill ' + (s.media_writable ? 'ok' : 'bad');
+  pNas.textContent = s.media_writable ? 'NAS ready' : (s.media_kind === 'smb' ? 'NAS unreachable' : 'NAS not writable');
+  pNas.title = s.media_writable
+    ? s.media_root + (s.media_free != null ? ` · ${fmtSize(s.media_free)} free` : '')
+    : (s.media_error || s.media_root) + ' (click to fix in Settings)';
   return state.status;
 }
 
@@ -258,9 +261,9 @@ $('#backBtn').addEventListener('click', () => { clearInterval(state.chatTimer); 
 $('#resultsBack').addEventListener('click', () => showPane('empty'));
 
 // ---------- search ----------
-$$('.seg-btn').forEach((b) => b.addEventListener('click', () => {
+$$('#searchForm .seg-btn').forEach((b) => b.addEventListener('click', () => {
   state.mode = b.dataset.mode;
-  $$('.seg-btn').forEach((x) => { x.classList.toggle('active', x === b); x.setAttribute('aria-checked', x === b); });
+  $$('#searchForm .seg-btn').forEach((x) => { x.classList.toggle('active', x === b); x.setAttribute('aria-checked', x === b); });
   $('#searchInput').placeholder = {bot: 'Search for a movie…', global: 'Search video files in all your chats…',
     link: 'Paste a movie page, file link or t.me link…'}[state.mode];
   $('#searchInput').focus();
@@ -386,8 +389,80 @@ function renderSettings() {
   $('#mediaRoot').textContent = st.media_root;
   const all = ['filename', 'audio', 'tmdb'];
   orderState = [...s.language_order, ...all.filter((x) => !s.language_order.includes(x))].map((k) => ({k, on: s.language_order.includes(k)}));
-  renderOrder(); renderAuto(); renderAccount(); updatePreview();
+  renderOrder(); renderAuto(); renderAccount(); updatePreview(); loadStorage();
 }
+
+// ---------- NAS storage ----------
+let storageCfg = null, stType = 'smb';
+const ST_FIELDS = ['server', 'share', 'folder', 'username', 'domain'];
+
+async function loadStorage() {
+  try { storageCfg = await api('/api/storage'); } catch (e) { stShow('bad', e.message); return; }
+  const f = $('#storageForm');
+  for (const k of ST_FIELDS) f.elements[k].value = storageCfg[k] || '';
+  f.elements.password.value = '';
+  f.elements.password.placeholder = storageCfg.has_password ? '•••••••• saved' : '';
+  $('#pwHint').textContent = storageCfg.has_password ? 'Saved. Leave blank to keep it.' : 'Stored encrypted on this server and never shown again.';
+  $('#localRoot').textContent = storageCfg.local_root;
+  setStType(storageCfg.type || 'local');
+  const s = state.status;  // show how the saved location is doing right now
+  if (s && s.media_kind === storageCfg.type) {
+    s.media_writable ? stShow('ok', `In use: ${s.media_root}${s.media_free != null ? ` · ${fmtSize(s.media_free)} free` : ''}`)
+                     : stShow('bad', s.media_error || 'Not reachable');
+  } else stShow('', '');
+}
+
+function setStType(t) {
+  stType = t;
+  $$('#storageForm .seg-btn').forEach((b) => { b.classList.toggle('active', b.dataset.type === t); b.setAttribute('aria-checked', b.dataset.type === t); });
+  $$('#storageForm [data-for]').forEach((el) => el.hidden = el.dataset.for !== t);
+  $('#stTest').hidden = t !== 'smb';
+}
+$$('#storageForm .seg-btn').forEach((b) => b.addEventListener('click', () => { setStType(b.dataset.type); stShow('', ''); }));
+
+function stShow(kind, text) {
+  const el = $('#stResult');
+  el.className = 'st-result' + (kind ? ' ' + kind : '');
+  el.innerHTML = text ? (kind === 'busy' ? '<span class="spinner"></span> ' : kind === 'ok' ? '✓ ' : kind === 'bad' ? '✕ ' : '') + esc(text) : '';
+}
+
+function stBody() {
+  const f = $('#storageForm').elements, body = {type: stType};
+  if (stType === 'smb') { for (const k of ST_FIELDS) body[k] = f[k].value.trim(); body.password = f.password.value; }
+  return body;
+}
+
+function stCheckText(r) {
+  return `Connected to ${r.root}${r.free != null ? ` · ${fmtSize(r.free)} free` : ''}${r.writable ? ' · write test passed' : ''}`;
+}
+
+$('#stTest').addEventListener('click', async () => {
+  const btn = $('#stTest'); btn.disabled = true; stShow('busy', 'Connecting…');
+  try {
+    const r = await api('/api/storage/test', {method: 'POST', body: stBody()});
+    r.ok ? stShow('ok', stCheckText(r)) : stShow('bad', r.error);
+  } catch (e) { stShow('bad', e.message); }
+  btn.disabled = false;
+});
+
+$('#storageForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('#stSave'); btn.disabled = true;
+  stShow('busy', stType === 'smb' ? 'Connecting and checking it can write…' : 'Saving…');
+  try {
+    const r = await api('/api/storage', {method: 'PUT', body: stBody()});
+    storageCfg = r.storage;
+    await loadStatus();
+    $('#mediaRoot').textContent = state.status.media_root;
+    await loadStorage();
+    r.check.ok ? stShow('ok', 'Saved. ' + stCheckText(r.check)) : stShow('bad', 'Saved, but: ' + (r.check.error || 'not writable'));
+    updatePreview();
+    toast('New downloads will be saved to ' + state.status.media_root);
+  } catch (err) { stShow('bad', err.message); }
+  btn.disabled = false;
+});
+
+$('#pillNas').addEventListener('click', () => showView('settings'));
 
 function renderOrder() {
   $('#langOrder').innerHTML = orderState.map((o, i) => `<li>

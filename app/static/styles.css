@@ -279,3 +279,18 @@ label small { font-weight: 400; color: var(--dim); }
   .dl { grid-template-columns: 1fr; }
   .dl-actions { justify-content: flex-start; }
 }
+
+/* storage settings */
+button.pill { font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.st-seg { align-self: flex-start; }
+.st-seg .seg-btn { height: auto; min-height: 30px; padding: 5px 11px; line-height: 1.25; }
+.st-result { font-size: 13px; min-height: 1.3em; display: flex; gap: 8px; align-items: flex-start; }
+.st-result:empty { display: none; }
+.st-result.ok { color: var(--green); }
+.st-result.bad { color: var(--red); }
+.st-result.busy { color: var(--muted); }
+@media (max-width: 760px) {
+  .st-seg { align-self: stretch; } .st-seg .seg-btn { flex: 1; }
+  /* search modes get their own row on phones so the bar never runs off the screen */
+  .searchbar { flex-wrap: wrap; } .searchbar .seg { flex-basis: 100%; } .searchbar .seg-btn { flex: 1; }
+}
