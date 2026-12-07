@@ -8,7 +8,8 @@ services:
     # Match the owner of your NAS movie share so files land with the right permissions
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
-      - "8080:8080"
+      # host port (left) is set by HOST_PORT in .env; the app listens on 8080 inside the container
+      - "${HOST_PORT:-8081}:8080"
     volumes:
       - ./data:/data                      # login session, database, temp downloads
       - ${NAS_MOVIES_PATH:-/mnt/nas/movies}:/media/movies   # your NAS movies folder
