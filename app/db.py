@@ -17,6 +17,11 @@ _MIGRATIONS = {
     "source": "TEXT NOT NULL DEFAULT 'telegram'",  # 'telegram' or 'url'
     "url": "TEXT",
     "note": "TEXT",                                  # transient status text, e.g. "retrying (2/4)"
+    # when a copy is forwarded to your Downloads chat first, the download runs from the copy;
+    # these remember the message you actually pressed Download on
+    "orig_chat_id": "INTEGER",
+    "orig_msg_id": "INTEGER",
+    "copy_status": "TEXT",                           # e.g. "Copy kept in Downloads"
 }
 
 
@@ -133,8 +138,9 @@ def get_download(dl_id: int) -> dict | None:
 
 
 def find_for_message(chat_id: int, msg_id: int) -> dict | None:
-    rows = q("SELECT * FROM downloads WHERE source='telegram' AND chat_id=? AND msg_id=? ORDER BY id DESC LIMIT 1",
-             (chat_id, msg_id))
+    """The latest download of this message, whether it was downloaded directly or from a forwarded copy."""
+    rows = q("SELECT * FROM downloads WHERE source='telegram' AND ((chat_id=? AND msg_id=?) "
+             "OR (orig_chat_id=? AND orig_msg_id=?)) ORDER BY id DESC LIMIT 1", (chat_id, msg_id, chat_id, msg_id))
     return rows[0] if rows else None
 
 
@@ -148,6 +154,13 @@ def list_downloads(limit: int = 200) -> list[dict]:
 
 
 def statuses_for_chat(chat_id: int) -> dict[int, dict]:
-    rows = q("SELECT id, msg_id, status, done_bytes, size, language, dest_path FROM downloads "
-             "WHERE source='telegram' AND chat_id=? ORDER BY id", (chat_id,))
-    return {r["msg_id"]: r for r in rows}  # latest wins
+    rows = q("SELECT id, chat_id, msg_id, orig_chat_id, orig_msg_id, status, done_bytes, size, language, dest_path, "
+             "copy_status FROM downloads WHERE source='telegram' AND (chat_id=? OR orig_chat_id=?) ORDER BY id",
+             (chat_id, chat_id))
+    out = {}
+    for r in rows:  # latest wins; a row shows on the original message and on its copy
+        if r["chat_id"] == chat_id:
+            out[r["msg_id"]] = r
+        if r["orig_chat_id"] == chat_id:
+            out[r["orig_msg_id"]] = r
+    return out

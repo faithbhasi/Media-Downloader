@@ -222,6 +222,27 @@ class Telegram:
         res = await m.click(row, col)
         return getattr(res, "message", None) if res else None
 
+    async def keep_copy(self, chat_id: int, msg_id: int) -> tuple[object | None, str]:
+        """Forward a message to the chat chosen in Settings. Returns (the copy, where it went).
+        The copy is None when the message is already in that chat."""
+        target = str(db.get_settings().get("copy_to") or "")
+        if not target:
+            return None, ""
+        if target == "me":
+            dest, label = await self.client.get_me(input_peer=True), "Saved Messages"
+            dest_id = (self.me or {}).get("id") or utils.get_peer_id(dest)
+        else:
+            dest = await self.resolve(target)
+            label, dest_id = utils.get_display_name(dest) or target, utils.get_peer_id(dest)
+        if dest_id == chat_id:
+            return None, label
+        copy = await self.client.forward_messages(dest, msg_id, from_peer=chat_id)
+        if isinstance(copy, list):
+            copy = copy[0] if copy else None
+        if not copy:
+            raise ValueError("Telegram didn't return the forwarded message")
+        return copy, label
+
     async def search_global(self, query: str, limit: int = 40) -> list[dict]:
         """Search every chat/channel you've joined for video and file messages."""
         seen, out = set(), []

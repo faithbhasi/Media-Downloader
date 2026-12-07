@@ -335,7 +335,7 @@ function renderDownloads(rows) {
         <div class="dl-title">${esc(title)}</div>
         <div class="dl-sub"><span class="status ${d.status}">${d.status}</span>
           ${d.language ? `<span class="lang-chip" title="${esc(d.language_source || '')}">${esc(d.language)}</span>` : (d.language_override ? `<span class="lang-chip">${esc(d.language_override)} (set)</span>` : '')}
-          <span>${fmtSize(d.size)}</span><span>from ${esc(d.chat_title || 'Telegram')}</span>${d.source === 'url' ? `<span class="tag" title="${esc(d.url)}">link</span>` : ''}${d.auto ? '<span class="tag auto">auto</span>' : ''}
+          <span>${fmtSize(d.size)}</span><span>from ${esc(d.chat_title || 'Telegram')}</span>${d.copy_status ? `<span class="${d.copy_status.startsWith('No copy') ? 'copy-bad' : 'copy-ok'}">${esc(d.copy_status)}</span>` : ''}${d.source === 'url' ? `<span class="tag" title="${esc(d.url)}">link</span>` : ''}${d.auto ? '<span class="tag auto">auto</span>' : ''}
           ${d.title && d.file_name ? `<span class="mono" style="opacity:.7">${esc(d.file_name)}</span>` : ''}</div>
       </div>
       <div class="dl-actions">
@@ -387,10 +387,22 @@ function renderSettings() {
   const s = state.settings, st = state.status, f = $('#settingsForm');
   if (!s || !st) return;
   for (const k of ['search_bot', 'min_auto_mb', 'concurrency', 'fallback_language', 'path_template', 'other_folder']) f.elements[k].value = s[k] ?? '';
+  renderCopyTo();
   $('#mediaRoot').textContent = st.media_root;
   const all = ['filename', 'audio', 'tmdb'];
   orderState = [...s.language_order, ...all.filter((x) => !s.language_order.includes(x))].map((k) => ({k, on: s.language_order.includes(k)}));
   renderOrder(); renderAuto(); renderAccount(); updatePreview(); loadStorage(); loadTmdb(); loadAccount();
+}
+
+// "Keep a copy in Telegram": your groups and channels, any called "downloads" first
+function renderCopyTo() {
+  const sel = $('#copyTo'), cur = String(state.settings?.copy_to || '');
+  const chats = state.chats.filter((c) => c.kind === 'group' || c.kind === 'channel')
+    .sort((a, b) => (/download/i.test(b.name) - /download/i.test(a.name)) || a.name.localeCompare(b.name));
+  const opts = [['', "Don't keep a copy"], ['me', 'Saved Messages'], ...chats.map((c) => [String(c.id), c.name])];
+  if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, `Chat ${cur}`]);
+  sel.innerHTML = opts.map(([v, n]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  sel.disabled = !state.status?.telegram.authorized && !cur;
 }
 
 // ---------- NAS storage ----------
@@ -637,7 +649,7 @@ $('#settingsForm').addEventListener('submit', async (e) => {
     state.settings = await api('/api/settings', {method: 'PUT', body: {
       search_bot: f.search_bot.value, min_auto_mb: Number(f.min_auto_mb.value || 0), concurrency: Number(f.concurrency.value || 1),
       fallback_language: f.fallback_language.value || 'Unsorted', path_template: f.path_template.value, other_folder: f.other_folder.value || '_Other files',
-      language_order: orderState.filter((o) => o.on).map((o) => o.k),
+      language_order: orderState.filter((o) => o.on).map((o) => o.k), copy_to: f.copy_to.value,
     }});
     $('#saveMsg').textContent = 'Saved'; setTimeout(() => $('#saveMsg').textContent = '', 2000);
   } catch (err) { toast(err.message, true); }
