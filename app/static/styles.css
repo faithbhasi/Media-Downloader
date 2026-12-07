@@ -303,3 +303,5 @@ button.pill { font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
 .keyline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
 .linkish { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 13px; }
 .linkish.danger { color: var(--red); }
+.copy-ok { color: var(--green); }
+.copy-bad { color: var(--amber); }

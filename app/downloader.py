@@ -34,6 +34,18 @@ def _fmt(n: float) -> str:
     return str(n)
 
 
+def _copy_error(e: Exception) -> str:
+    from telethon import errors as E
+
+    if isinstance(e, E.ChatForwardsRestrictedError):
+        return "this chat doesn't allow forwarding"
+    if isinstance(e, (E.ChatWriteForbiddenError, E.ChatAdminRequiredError, E.ChannelPrivateError)):
+        return "you can't post in the Downloads chat (check it still exists and you're a member)"
+    if isinstance(e, ValueError):
+        return "the Downloads chat in Settings can't be found"
+    return str(e)[:150] or type(e).__name__
+
+
 class Downloader:
     def __init__(self) -> None:
         self.tasks: dict[int, asyncio.Task] = {}
@@ -61,7 +73,30 @@ class Downloader:
             await asyncio.wait(tasks, timeout=15)
 
     # ---------- queue ops ----------
-    def enqueue(self, msg: dict, chat_title: str | None, override: str | None = None, auto: bool = False) -> dict:
+    async def enqueue_telegram(self, msg: dict, chat_title: str | None, override: str | None = None,
+                               auto: bool = False) -> dict:
+        """Queue a Telegram file. If a Downloads chat is set in Settings, the message is forwarded there
+        first and downloaded from that copy, so it survives a bot deleting its message."""
+        existing = db.find_for_message(msg["chat_id"], msg["id"])
+        if existing and (self._still_valid(existing) or existing["status"] in ("failed", "cancelled")):
+            return self.enqueue(msg, chat_title, override, auto)  # nothing new to forward
+        extra: dict = {}
+        if db.get_settings().get("copy_to"):
+            try:
+                copy, label = await tg.keep_copy(msg["chat_id"], msg["id"])
+                if copy is not None:
+                    extra = {"orig_chat_id": msg["chat_id"], "orig_msg_id": msg["id"], "copy_status": f"Copy kept in {label}"}
+                    msg = {**msg, "chat_id": copy.chat_id, "id": copy.id}
+                else:
+                    extra = {"copy_status": f"Already in {label}"}
+            except Exception as e:
+                reason = _copy_error(e)
+                log.warning("Couldn't forward %s/%s: %s", msg["chat_id"], msg["id"], reason)
+                extra = {"copy_status": f"No copy kept: {reason}"}
+        return self.enqueue(msg, chat_title, override, auto, extra)
+
+    def enqueue(self, msg: dict, chat_title: str | None, override: str | None = None, auto: bool = False,
+                extra: dict | None = None) -> dict:
         existing = db.find_for_message(msg["chat_id"], msg["id"])
         if existing and self._still_valid(existing):
             return existing
@@ -73,6 +108,7 @@ class Downloader:
             source="telegram", chat_id=msg["chat_id"], msg_id=msg["id"], chat_title=chat_title,
             file_name=media.get("name"), caption=msg.get("text") or None, size=media.get("size") or 0,
             is_video=1 if media.get("video") else 0, language_override=override or None, auto=1 if auto else 0,
+            **(extra or {}),
         )
         self._wake.set()
         return db.get_download(dl_id)
@@ -108,7 +144,7 @@ class Downloader:
             return True
 
     async def _auto(self, msg: dict, chat_title: str) -> None:
-        dl = self.enqueue(msg, chat_title, auto=True)
+        dl = await self.enqueue_telegram(msg, chat_title, auto=True)
         log.info("Auto-queued %s from %s (#%s)", msg["media"]["name"], chat_title, dl["id"])
 
     def cancel(self, dl_id: int) -> None:

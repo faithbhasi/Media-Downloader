@@ -260,6 +260,17 @@ async def put_settings(body: dict, _: str = Depends(require_user)):
     for k in ("fallback_language", "other_folder"):
         if k in body:
             clean[k] = sorter.safe(str(body[k]))
+    if "copy_to" in body:
+        target = str(body["copy_to"] or "").strip()
+        if target not in ("", "me"):
+            if not target.lstrip("-").isdigit():
+                raise HTTPException(400, "Pick the Downloads chat from the list")
+            if tg.authorized:  # make sure it's a chat this account can see
+                try:
+                    await tg.resolve(target)
+                except Exception:
+                    raise HTTPException(400, "That chat can't be found. Refresh the list and pick it again")
+        clean["copy_to"] = target
     return db.set_settings(clean)
 
 
@@ -520,7 +531,8 @@ async def create_download(body: DownloadBody, _: str = Depends(require_user), __
         raise HTTPException(400, "That file type can't be downloaded")
     chat = await m.get_chat()
     from telethon import utils
-    return downloader.view(downloader.enqueue(s, utils.get_display_name(chat) if chat else "", body.language))
+    return downloader.view(await downloader.enqueue_telegram(s, utils.get_display_name(chat) if chat else "",
+                                                             body.language))
 
 
 class UrlBody(BaseModel):
@@ -543,7 +555,8 @@ async def create_url_download(body: UrlBody, _: str = Depends(require_user)):
             raise HTTPException(400, "That Telegram message has no downloadable file")
         from telethon import utils
         chat = await m.get_chat()
-        return downloader.view(downloader.enqueue(s, utils.get_display_name(chat) if chat else "", body.language))
+        return downloader.view(await downloader.enqueue_telegram(s, utils.get_display_name(chat) if chat else "",
+                                                                 body.language))
     try:
         row = downloader.enqueue_url(url, body.language)
     except ValueError as e:

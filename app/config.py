@@ -57,6 +57,9 @@ DEFAULTS = {
     "path_template": _env("PATH_TEMPLATE", "{language}/{title} ({year})/{title} ({year}){ext}"),
     "fallback_language": _env("FALLBACK_LANGUAGE", "Unsorted"),
     "other_folder": _env("OTHER_FOLDER", "_Other files"),
+    # forward each Telegram file to this chat before downloading it, so you keep a copy even if the
+    # sender deletes theirs: "" = off, "me" = Saved Messages, otherwise a chat id
+    "copy_to": "",
 }
 
 

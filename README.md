@@ -31,6 +31,7 @@ That layout works as-is as a Jellyfin or Plex movie library (one library per lan
   - After a restart, anything that was in flight goes back in the queue and resumes from its partial file.
   - Free space is checked before a download starts, and the final size is verified.
   - Finished files are copied to a hidden temp name and renamed into place, so Jellyfin/Plex never see half a movie, and two downloads of the same film never overwrite each other.
+- **Keep a copy in Telegram:** pick a chat in Settings (e.g. a private channel called DOWNLOADS, or Saved Messages). Every file you download is forwarded there first and downloaded from that copy, so you still have it if a bot deletes its message a few minutes later. If a chat doesn't allow forwarding, the download goes ahead from the original and Downloads says no copy was kept.
 - **Auto-download:** switch it on for a chat (e.g. your movie bot) and every video that arrives there downloads and gets sorted with no clicks. A minimum size skips trailers and samples.
 - **Language sorting.** Three methods are tried in an order you choose:
   1. **Filename/caption:** "Malayalam", "Tamil", "Hindi", "Telugu", "Kannada", "Eng", and so on. Subtitle mentions ("English Subs", "ESub", "Subtitles: English") are ignored.
