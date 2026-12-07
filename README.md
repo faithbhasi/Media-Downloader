@@ -64,7 +64,7 @@ mkdir -p data    # the container user (PUID/PGID) must be able to write here
 docker compose up -d --build
 docker compose logs -f
 ```
-Open `http://<docker-host>:8080`, sign in, then (for Telegram) connect: enter your phone number, the code Telegram sends to your app, and your 2-step verification password if you use one. The session is stored in `./data/telegram.session`, so this is a one-time step.
+Open `http://<docker-host>:8080` (or the `WEB_PORT` you set in `.env` if 8080 is already used), sign in, then (for Telegram) connect: enter your phone number, the code Telegram sends to your app, and your 2-step verification password if you use one. The session is stored in `./data/telegram.session`, so this is a one-time step.
 
 ### 4. First use
 - **Web link:** choose **Paste link** (or just paste a URL into the search bar), press Search, and watch it on **Downloads**.
