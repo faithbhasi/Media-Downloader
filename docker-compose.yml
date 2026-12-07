@@ -1,0 +1,24 @@
+services:
+  telegram-nas:
+    build: .
+    image: telegram-nas:latest
+    container_name: telegram-nas
+    restart: unless-stopped
+    env_file: .env
+    # Match the owner of your NAS movie share so files land with the right permissions
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data                      # login session, database, temp downloads
+      - ${NAS_MOVIES_PATH:-/mnt/nas/movies}:/media/movies   # your NAS movies folder
+      # Or use the NFS volume below instead of a host path:
+      # - nas_movies:/media/movies
+
+# volumes:
+#   nas_movies:
+#     driver: local
+#     driver_opts:
+#       type: nfs
+#       o: "addr=192.168.1.10,nfsvers=4,rw,soft"
+#       device: ":/mnt/tank/media/movies"

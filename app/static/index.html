@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Downloader</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M21.4 3.6 2.9 10.8c-1.3.5-1.2 1.3-.2 1.6l4.7 1.5 1.8 5.6c.2.7.6.8 1.1.4l2.6-2.1 5 3.7c.9.5 1.5.2 1.8-.8l3.2-15c.3-1.3-.5-1.9-1.5-1.5ZM9 13.5l9.2-5.8c.4-.3.8-.1.5.2l-7.6 6.9-.3 3.3L9 13.5Z"/></svg>
+      </span>
+      <span class="brand-name">Media Downloader</span>
+    </div>
+
+    <form class="searchbar" id="searchForm" role="search">
+      <div class="seg" role="radiogroup" aria-label="Search mode">
+        <button type="button" class="seg-btn active" data-mode="bot" role="radio" aria-checked="true">Ask bot</button>
+        <button type="button" class="seg-btn" data-mode="global" role="radio" aria-checked="false">Search chats</button>
+        <button type="button" class="seg-btn" data-mode="link" role="radio" aria-checked="false">Paste link</button>
+      </div>
+      <input id="searchInput" type="search" placeholder="Search for a movie…" autocomplete="off" aria-label="Movie search">
+      <button class="btn primary" type="submit">Search</button>
+    </form>
+
+    <div class="top-status">
+      <span class="pill" id="pillTg" title="Telegram connection">Telegram</span>
+      <span class="pill" id="pillNas" title="NAS media folder">NAS</span>
+      <button class="btn ghost small" id="logoutBtn">Sign out</button>
+    </div>
+  </header>
+
+  <nav class="rail" aria-label="Sections">
+    <button class="rail-btn active" data-view="telegram" title="Telegram">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4V5Z"/></svg><span>Chats</span>
+    </button>
+    <button class="rail-btn" data-view="downloads" title="Downloads">
+      <svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg><span>Downloads</span>
+      <b class="badge" id="dlBadge" hidden>0</b>
+    </button>
+    <button class="rail-btn" data-view="library" title="Library">
+      <svg viewBox="0 0 24 24"><path d="M4 5h4v14H4zM10 5h4v14h-4zM16.5 5.5l3.5 1-3.5 13-3.5-1z"/></svg><span>Library</span>
+    </button>
+    <button class="rail-btn" data-view="settings" title="Settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg><span>Settings</span>
+    </button>
+  </nav>
+
+  <main class="main">
+    <!-- Telegram view -->
+    <section class="view view-telegram active" id="view-telegram">
+      <aside class="chats">
+        <div class="chats-head">
+          <input id="chatFilter" type="search" placeholder="Filter chats" aria-label="Filter chats">
+          <button class="icon-btn" id="chatsRefresh" title="Refresh chats" aria-label="Refresh chats">
+            <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg>
+          </button>
+        </div>
+        <ul class="chat-list" id="chatList"></ul>
+      </aside>
+
+      <section class="thread" id="thread">
+        <div class="empty-state" id="threadEmpty">
+          <h2>Pick a chat or search</h2>
+          <p>Type a movie name above. <b>Ask bot</b> sends it to your search bot; <b>Search chats</b> looks for video files across every channel and group you've joined; <b>Paste link</b> downloads straight from a web page, a direct file link or a t.me message link.</p>
+        </div>
+
+        <div class="thread-inner" id="threadInner" hidden>
+          <header class="thread-head">
+            <button class="icon-btn back" id="backBtn" aria-label="Back to chats">
+              <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+            </button>
+            <div class="thread-title">
+              <div class="t-name" id="threadName"></div>
+              <div class="t-sub" id="threadSub"></div>
+            </div>
+            <label class="switch" title="Automatically download every video file that arrives in this chat">
+              <input type="checkbox" id="autoToggle">
+              <span class="track"><span class="knob"></span></span>
+              <span class="switch-label">Auto-download videos</span>
+            </label>
+          </header>
+          <div class="messages" id="messages"></div>
+          <form class="composer" id="composer">
+            <input id="composerInput" placeholder="Message" autocomplete="off" aria-label="Message">
+            <button class="btn primary" type="submit">Send</button>
+          </form>
+        </div>
+
+        <div class="results-inner" id="resultsInner" hidden>
+          <header class="thread-head">
+            <button class="icon-btn back" id="resultsBack" aria-label="Back">
+              <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+            </button>
+            <div class="thread-title">
+              <div class="t-name" id="resultsTitle">Results</div>
+              <div class="t-sub" id="resultsSub"></div>
+            </div>
+          </header>
+          <div class="results" id="results"></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Downloads -->
+    <section class="view page" id="view-downloads">
+      <div class="page-head">
+        <h1>Downloads</h1>
+        <button class="btn ghost small" id="clearDone">Clear finished</button>
+      </div>
+      <div id="dlList" class="dl-list"></div>
+    </section>
+
+    <!-- Library -->
+    <section class="view page" id="view-library">
+      <div class="page-head">
+        <h1>Library</h1>
+        <span class="muted mono" id="libRoot"></span>
+      </div>
+      <div id="libList" class="lib"></div>
+    </section>
+
+    <!-- Settings -->
+    <section class="view page" id="view-settings">
+      <div class="page-head"><h1>Settings</h1></div>
+
+      <div class="card">
+        <h3>Telegram account</h3>
+        <div id="tgAccount"></div>
+      </div>
+
+      <form class="card" id="settingsForm">
+        <h3>Searching &amp; downloading</h3>
+        <div class="grid2">
+          <label>Search bot
+            <input name="search_bot" placeholder="@YourMovieBot">
+            <small>Where “Ask bot” sends your search.</small>
+          </label>
+          <label>Min. size for auto-download (MB)
+            <input name="min_auto_mb" type="number" min="0">
+            <small>Skips trailers, samples and stickers.</small>
+          </label>
+          <label>Downloads at once
+            <input name="concurrency" type="number" min="1" max="5">
+          </label>
+          <label>Folder if language unknown
+            <input name="fallback_language">
+          </label>
+        </div>
+
+        <h3>Language detection order</h3>
+        <p class="muted">The first method that finds a language wins.</p>
+        <ol class="order" id="langOrder"></ol>
+
+        <h3>Where files go</h3>
+        <label><span>Path template, inside <span class="mono" id="mediaRoot"></span></span>
+          <input name="path_template" class="mono">
+          <small>Use <code>{language}</code>, <code>{title}</code>, <code>{year}</code>, <code>{ext}</code>. Default works with Jellyfin and Plex.</small>
+        </label>
+        <div class="preview">
+          <input id="previewName" class="mono" value="Kumbalangi.Nights.2019.Malayalam.1080p.WEB-DL.x264.mkv" aria-label="Example filename">
+          <div class="preview-out mono" id="previewOut"></div>
+        </div>
+        <label>Folder for non-video files
+          <input name="other_folder">
+        </label>
+
+        <h3>Auto-download chats</h3>
+        <ul class="auto-list" id="autoList"></ul>
+
+        <div class="actions"><span class="muted" id="saveMsg"></span><button class="btn primary">Save settings</button></div>
+      </form>
+    </section>
+  </main>
+</div>
+
+<!-- Telegram connect dialog -->
+<dialog id="connectDlg" class="dlg">
+  <form method="dialog" id="connectForm">
+    <h2>Connect Telegram</h2>
+    <p class="muted" id="connectHint">Sign in with your Telegram account so the dashboard can search chats and download files.</p>
+    <div data-step="phone">
+      <label>Phone number<input name="phone" placeholder="+44 7…" autocomplete="tel"></label>
+    </div>
+    <div data-step="code" hidden>
+      <label>Login code<input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Sent to your Telegram app"></label>
+    </div>
+    <div data-step="password" hidden>
+      <label>Two-step verification password<input name="password" type="password" autocomplete="current-password"></label>
+    </div>
+    <p class="form-error" id="connectErr" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="btn ghost" id="connectCancel">Later</button>
+      <button type="submit" class="btn primary" id="connectNext">Send code</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
