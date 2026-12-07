@@ -20,6 +20,10 @@ log = logging.getLogger("tg")
 # files are cut back to a multiple of this before resuming.
 CHUNK = 512 * 1024
 
+# Python's mimetypes maps video/x-matroska to ".mpv" on some systems, which no media server recognises
+_VIDEO_EXT = {"video/x-matroska": ".mkv", "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm",
+              "video/x-msvideo": ".avi", "video/mpeg": ".mpg", "video/x-m4v": ".m4v"}
+
 
 class Telegram:
     def __init__(self) -> None:
@@ -142,7 +146,8 @@ class Telegram:
         f = m.file
         media = None
         if f and not isinstance(m.media, (types.MessageMediaWebPage, types.MessageMediaGeo, types.MessageMediaContact)):
-            name = f.name or (f"video_{m.id}{f.ext or '.mp4'}" if m.video else f"file_{m.id}{f.ext or ''}")
+            ext = _VIDEO_EXT.get(f.mime_type) or f.ext or ""
+            name = f.name or (f"video_{m.id}{ext or '.mp4'}" if m.video else f"file_{m.id}{ext}")
             video = bool(m.video) or sorter.is_video(name, f.mime_type)
             media = {
                 "name": name, "size": f.size or 0, "mime": f.mime_type, "video": video,
